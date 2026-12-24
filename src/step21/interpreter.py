@@ -551,6 +551,12 @@ def _div_mod(op: str, x: float, y: float) -> int:
     return a // b if op == "DIV" else a % b
 
 
+def _size(v: object) -> int:
+    """How many elements an aggregate operand holds (0 for anything else)."""
+    items = getattr(v, "items", None)
+    return len(items) if isinstance(items, list | set | frozenset | tuple) else 0
+
+
 def _int_of(v: object, what: str) -> int:
     v = _plain(v)
     if isinstance(v, int) and not isinstance(v, bool):
@@ -669,9 +675,16 @@ class Interpreter:
         self.steps = 0
         return thunk()
 
-    def tick(self) -> None:
-        """Count one evaluation step; raise when the budget is exhausted."""
-        self.steps += 1
+    def tick(self, units: int = 1) -> None:
+        """Count evaluation steps; raise when the budget is exhausted.
+
+        Args:
+            units: Steps to count: 1, or the size of what an operation is
+                about to build (elements, characters, 64-bit words), so a
+                hostile expression cannot allocate beyond the budget in one
+                step.
+        """
+        self.steps += units
         if self.steps > self.budget:
             raise _Budget("evaluation step budget exhausted")
 
@@ -1657,6 +1670,7 @@ class Interpreter:
                         count = _int_of(times, "repetition")
                         if count < 0:
                             raise EvalError(f"repetition {count} is negative (12.9)")
+                        self.tick(count)
                     v = self.eval(value_expr, env)
                     items.extend([v] * count)
                 return Agg(items, "LIST")
@@ -1766,14 +1780,23 @@ class Interpreter:
         if op in ("+", "-", "*") and (
             isinstance(pa, Agg) or (isinstance(pb, Agg) and op == "+")
         ):
+            self.tick(_size(pa) + _size(pb))
             return self._agg_op(op, a, b)
         if op == "+" and isinstance(pa, str) and isinstance(pb, str):
+            self.tick(len(pa) + len(pb))
             return pa + pb
         if op == "+" and isinstance(pa, Bits) and isinstance(pb, Bits):
+            self.tick(len(pa.bits) + len(pb.bits))
             return Bits(pa.bits + pb.bits)
         if not (_is_num(pa) and _is_num(pb)):
             raise EvalError(f"operator {op} on {_kind(pa)} and {_kind(pb)}")
         x, y = _num(pa, op), _num(pb, op)
+        if isinstance(x, int) and isinstance(y, int):
+            # The result's size, in 64-bit words, before it is built.
+            if op == "**" and y > 0 and abs(x) > 1:
+                self.tick(x.bit_length() * y // 64)
+            elif op == "*":
+                self.tick((x.bit_length() + y.bit_length()) // 64)
         try:
             match op:
                 case "+":
@@ -3078,7 +3101,7 @@ _SIGNED = re.compile(r"\s*[+-]?\s*\d+(\.\d*(?:[eE][+-]?\d+)?)?\s*")
 _SYMBOLIC = re.compile(r"([+-]?)(0?)([1-9]\d*)(?:\.(\d+))?([IFE])")
 
 
-def _format(_: Interpreter, args: list[object]) -> object:
+def _format(interpreter: Interpreter, args: list[object]) -> object:
     """`FORMAT(n, f)` (15.9): symbolic, picture and standard representations.
 
     Symbolic `[sign]width[.decimals]type` follows 15.9.1's text: the first
@@ -3107,6 +3130,7 @@ def _format(_: Interpreter, args: list[object]) -> object:
     sign, zeros, width_text, decimals_text, kind = m.groups()
     width = int(width_text)
     decimals = None if decimals_text is None else int(decimals_text)
+    interpreter.tick(width + (decimals or 0))  # the text it builds
     if kind == "I" and decimals is not None:
         raise EvalError(f"FORMAT {f!r}: type I takes no decimals (15.9.1)")
     if decimals == 0:

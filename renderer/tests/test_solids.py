@@ -796,3 +796,17 @@ def test_the_short_name_table(tmp_path: Path) -> None:
     assert expand_short_names(model, {"AA": "ALPHA"}) is model
     if DEFAULT_FILE.is_file():
         assert read_short_names()["MNSLBR"] == "MANIFOLD_SOLID_BREP"
+
+
+def test_shared_boolean_operands_are_evaluated_once() -> None:
+    """A boolean using one operand on both sides, nested: linear, not 2^n."""
+    import time
+
+    b = Brep()
+    tree = block(b, (0, 0, 0), (1, 1, 1))
+    for _ in range(20):  # 2^20 paths through the tree, 21 distinct items
+        tree = boolean(b, "UNION", tree, tree)
+    start = time.perf_counter()
+    body = body_of(b, solid_of(b, tree))
+    assert time.perf_counter() - start < 5.0
+    assert body.mesh.volume() == pytest.approx(1.0)

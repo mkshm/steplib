@@ -410,11 +410,20 @@ def _keyword(exc: step21.StepError, inst: EntityInstance) -> str:
     return exc.keyword if isinstance(exc, UnsupportedEntityError) else kind(inst)
 
 
+#: The most items (drawable or MAPPED_ITEM) one scene's expansion visits: a
+#: hostile file nesting representations that each place the next many times
+#: would otherwise ask for billions of placements. What is beyond is left
+#: out and counted in `SceneStats.unsupported`.
+MAX_PLACEMENTS = 250_000
+
+
 class _Placement:
     """Representations, their coordinate spaces and world transforms."""
 
     def __init__(self, model: StepModel, unsupported: Counter[str]) -> None:
         self.model = model
+        self._unsupported = unsupported
+        self._visits = 0
         self._operands = operand_ids(model)
         self.reps: dict[int, list[Any]] = {}
         self.excluded: set[int] = set()
@@ -542,17 +551,27 @@ class _Placement:
         return mapped, target @ _scaling(scale) @ rigid_inverse(origin)
 
     def items(self) -> Iterator[tuple[EntityInstance, FloatArray, int]]:
-        """Yield `(item, world matrix, representation id)` for drawable items."""
+        """Yield `(item, world matrix, representation id)` for drawable items.
+
+        At most `MAX_PLACEMENTS` items are visited; if that cuts the
+        expansion short, `placements beyond …` is counted as unsupported.
+        """
+        self._visits = 0
         for rep_id in self.reps:
             if rep_id in self.excluded or rep_id in self.mapped:
                 continue
             for matrix in self.world(rep_id):
                 yield from self._expand(rep_id, matrix, 0)
+        if self._visits > MAX_PLACEMENTS:
+            self._unsupported[f"placements beyond {MAX_PLACEMENTS:,}"] += 1
 
     def _expand(
         self, rep_id: int, matrix: FloatArray, depth: int
     ) -> Iterator[tuple[EntityInstance, FloatArray, int]]:
         for item in self._items(rep_id):
+            self._visits += 1
+            if self._visits > MAX_PLACEMENTS:
+                return
             if item.id in self._operands and any(item.has_type(k) for k in OPERANDS):
                 continue  # drawn as part of the solid it makes up
             if any(

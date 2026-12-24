@@ -85,7 +85,10 @@ def worker_command(folder: Path, index: int) -> list[str]:
     """The command that starts worker `index` on the jobs in `folder`."""
     if getattr(sys, "frozen", False):  # the packaged program (`launcher`)
         return [sys.executable, WORKER_FLAG, str(folder), str(index)]
-    return [sys.executable, "-m", "step21_render._worker", str(folder), str(index)]
+    # -P (safe path): the current folder is not put on the import path, so a
+    # module planted where the viewer was started is never imported.
+    worker = "step21_render._worker"
+    return [sys.executable, "-P", "-m", worker, str(folder), str(index)]
 
 
 def runs(order: Sequence[int]) -> list[list[int]]:
@@ -245,7 +248,7 @@ class FacePool:
                 logs.append(log)
                 # Our own program, with a fixed argument list and no shell.
                 command = worker_command(folder, job)
-                options: dict[str, Any] = {"stdin": subprocess.DEVNULL}
+                options: dict[str, Any] = {"stdin": subprocess.DEVNULL, "cwd": folder}
                 options |= {"stdout": subprocess.DEVNULL, "stderr": log}
                 proc = subprocess.Popen(command, creationflags=flags, **options)  # noqa: S603  # nosec B603
                 procs.append(proc)

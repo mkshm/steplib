@@ -607,7 +607,7 @@ class SolidReader:
             raise UnsupportedEntityError("HALF_SPACE_SOLID")
         low = np.min([b[0] for b in boxes], axis=0)
         high = np.max([b[1] for b in boxes], axis=0)
-        mesh = from_manifold(self._evaluate(item, low, high, depth))
+        mesh = from_manifold(self._evaluate(item, low, high, depth, {}))
         margin = 1e-6 * float(np.linalg.norm(high - low))
         if half and (
             (mesh.positions < low - margin).any()
@@ -620,17 +620,32 @@ class SolidReader:
     def _operands(
         self, item: EntityInstance, depth: int = 0
     ) -> Iterator[EntityInstance]:
-        """The operands of a tree of boolean results."""
-        if depth > 64:
+        """The operands of a tree of boolean results, each once.
+
+        A tree may use one operand in several places (both sides of a
+        boolean, nested): it is walked as the graph it is, so `n` levels cost
+        `n` steps, not `2^n`.
+        """
+        yield from self._distinct(item, depth, set(), set())
+
+    def _distinct(
+        self, item: EntityInstance, depth: int, seen: set[int], path: set[int]
+    ) -> Iterator[EntityInstance]:
+        if depth > 64 or item.id in path:
             raise RenderError(f"#{item.id}: the solid is defined by itself")
+        if item.id in seen:
+            return
+        seen.add(item.id)
+        path.add(item.id)
         if item.has_type("CSG_SOLID"):
             child = ref(item, params(item, "CSG_SOLID")[1])
-            yield from self._operands(child, depth + 1)
+            yield from self._distinct(child, depth + 1, seen, path)
         elif item.has_type("BOOLEAN_RESULT"):
             for value in params(item, "BOOLEAN_RESULT")[2:4]:
-                yield from self._operands(ref(item, value), depth + 1)
+                yield from self._distinct(ref(item, value), depth + 1, seen, path)
         else:
             yield item
+        path.discard(item.id)
 
     def _half_spaces(self, item: EntityInstance) -> Iterator[bool]:
         for operand in self._operands(item):
@@ -645,14 +660,36 @@ class SolidReader:
                 yield self.read(operand, 1).positions
 
     def _evaluate(
-        self, item: EntityInstance, low: FloatArray, high: FloatArray, depth: int
+        self,
+        item: EntityInstance,
+        low: FloatArray,
+        high: FloatArray,
+        depth: int,
+        done: dict[int, manifold3d.Manifold],
+    ) -> manifold3d.Manifold:
+        """The manifold of a tree within `low`..`high`; `done` = each node once."""
+        if item.id not in done:
+            if depth > 64:
+                raise RenderError(f"#{item.id}: the solid is defined by itself")
+            done[item.id] = self._node(item, low, high, depth, done)
+        return done[item.id]
+
+    def _node(
+        self,
+        item: EntityInstance,
+        low: FloatArray,
+        high: FloatArray,
+        depth: int,
+        done: dict[int, manifold3d.Manifold],
     ) -> manifold3d.Manifold:
         if item.has_type("CSG_SOLID"):
             child = ref(item, params(item, "CSG_SOLID")[1])
-            return self._evaluate(child, low, high, depth + 1)
+            return self._evaluate(child, low, high, depth + 1, done)
         if item.has_type("BOOLEAN_RESULT"):
             p = params(item, "BOOLEAN_RESULT")
-            a, b = (self._evaluate(ref(item, v), low, high, depth + 1) for v in p[2:4])
+            a, b = (
+                self._evaluate(ref(item, v), low, high, depth + 1, done) for v in p[2:4]
+            )
             operator = p[1].name.upper() if isinstance(p[1], Enumeration) else ""
             if operator == "UNION":
                 return a + b

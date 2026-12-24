@@ -397,6 +397,9 @@ def test_format_outside_the_supported_forms(it: Interpreter, expr: str) -> None:
         ("pair(1)", "takes 2 argument"),
         ("fact(1, 2)", "takes 1 argument"),
         ("forever(1)", "budget"),
+        ("[1 : 100000000]", "budget"),  # repetition counts against the budget
+        ("10 ** 100000000", "budget"),  # so does the size of a power
+        ("FORMAT(1, '100000000I')", "budget"),  # and a FORMAT width
         ("loop_a", "depends on itself"),
         ("SELF", "SELF outside"),
         ("'x'.y", "attribute"),
@@ -471,3 +474,17 @@ def test_rule_failures_are_counted_not_reported() -> None:
     assert stats.errors == 4  # two domain values (one cached) + two global rules
     assert any("arithmetic error" in r for r in stats.failures)
     assert "0/3 distinct rules evaluated" in str(stats)
+
+
+def test_products_count_against_the_budget(schema: Schema) -> None:
+    it = Interpreter(model_of(DATA, schema="D"), schema, budget=400_000)
+    assert it.evaluate("(10 ** 1000) * (10 ** 1000)") == 10**2000
+    with pytest.raises(EvalError, match="budget"):
+        it.evaluate("(10 ** 3000000) * (10 ** 3000000)")
+
+
+def test_concatenation_counts_against_the_budget(schema: Schema) -> None:
+    it = Interpreter(model_of(DATA, schema="D"), schema, budget=1_000)
+    assert it.evaluate("'ab' + 'cd'") == "abcd"
+    with pytest.raises(EvalError, match="budget"):
+        it.evaluate("[1 : 600] + [2 : 600]")

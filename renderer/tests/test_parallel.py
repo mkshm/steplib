@@ -111,7 +111,8 @@ def test_worker_count(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_worker_command(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     command = worker_command(tmp_path, 2)
-    assert command[1:3] == ["-m", "step21_render._worker"]
+    # -P: the current folder is not put on the worker's import path.
+    assert command[1:4] == ["-P", "-m", "step21_render._worker"]
     assert command[-2:] == [str(tmp_path), "2"]
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert worker_command(tmp_path, 2)[1:] == [WORKER_FLAG, str(tmp_path), "2"]
@@ -237,6 +238,26 @@ def test_real_worker_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     faces, _ = tess.tessellate(item)
     assert pool.meshed == len(faces) and pool.failures == 0
     assert same_scene(alone, build_scene(model, quality="draft", pmi=False))
+
+
+def test_workers_ignore_modules_in_the_current_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A planted `step21_render` where the viewer starts is never imported."""
+    planted = tmp_path / "step21_render"
+    planted.mkdir()
+    (planted / "__init__.py").write_text("raise SystemExit('planted code ran')\n")
+    monkeypatch.chdir(tmp_path)
+    b = Brep()
+    solids = [add_cylinder(b, 1.0, 2.0)]
+    b.rep(solids)
+    model = step21.loads(b.text())
+    monkeypatch.setenv(WORKERS_ENV, "2")
+    pool = FacePool(model)
+    tess = BrepTessellator(Tolerance.for_size(10.0, "draft"))
+    tess.parallel = pool
+    faces, _ = tess.tessellate(model.instances[solids[0]])
+    assert pool.meshed == len(faces) and pool.failures == 0
 
 
 def test_failed_workers_leave_the_faces_to_the_parent(

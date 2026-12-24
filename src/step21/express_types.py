@@ -1029,27 +1029,47 @@ def _builtin(name: str, v: object) -> object:
     return NOVALUE
 
 
+#: The largest integer the folder builds, in bits: beyond it an expression
+#: is left unfolded (a hostile schema could otherwise ask for a number of
+#: billions of digits in one `**` or a chain of `*`).
+FOLD_BITS: Final = 4096
+
+
+def _too_big(op: str, x: int, y: int) -> bool:
+    """Whether integer `x op y` would exceed `FOLD_BITS`."""
+    if op == "**":
+        return abs(x) > 1 and y > 0 and x.bit_length() * y > FOLD_BITS
+    if op == "*":
+        return x.bit_length() + y.bit_length() > FOLD_BITS
+    return False
+
+
 def _binary(op: str, a: object, b: object) -> object:
     """A binary operator on folded values (NOVALUE when not foldable)."""
     if _is_number(a) and _is_number(b):
         x, y = cast("float", a), cast("float", b)
-        match op:
-            case "+":
-                return x + y
-            case "-":
-                return x - y
-            case "*":
-                return x * y
-            case "/":
-                return NOVALUE if y == 0 else x / y
-            case "DIV" | "MOD" if (
-                isinstance(a, int) and isinstance(b, int) and a >= 0 and b > 0
-            ):
-                return a // b if op == "DIV" else a % b
-            case "**" if abs(y) <= 64 and not (x == 0 and y < 0):
-                return x**y
-            case "=" | "<>" | "<" | ">" | "<=" | ">=":
-                return _compare(op, x, y)
+        if isinstance(x, int) and isinstance(y, int) and _too_big(op, x, y):
+            return NOVALUE
+        try:
+            match op:
+                case "+":
+                    return x + y
+                case "-":
+                    return x - y
+                case "*":
+                    return x * y
+                case "/":
+                    return NOVALUE if y == 0 else x / y
+                case "DIV" | "MOD" if (
+                    isinstance(a, int) and isinstance(b, int) and a >= 0 and b > 0
+                ):
+                    return a // b if op == "DIV" else a % b
+                case "**" if abs(y) <= 64 and not (x == 0 and y < 0):
+                    return x**y
+                case "=" | "<>" | "<" | ">" | "<=" | ">=":
+                    return _compare(op, x, y)
+        except OverflowError:  # a float power beyond the REAL range
+            return NOVALUE
         return NOVALUE
     if isinstance(a, str) and isinstance(b, str):
         if op == "+":

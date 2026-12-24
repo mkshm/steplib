@@ -224,3 +224,26 @@ def test_same_item_in_two_representations_is_drawn_once() -> None:
     b.rep([solid])
     b.rep([solid], keyword="SHAPE_REPRESENTATION")
     assert len(build(b).bodies) == 1
+
+
+def test_placements_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each level placing the next ten times: 10^7 paths, cut at the budget."""
+    import time
+
+    from step21_render import scene as scene_module
+
+    monkeypatch.setattr(scene_module, "MAX_PLACEMENTS", 5_000)  # keeps the test quick
+    MAX_PLACEMENTS = scene_module.MAX_PLACEMENTS
+    b = Brep()
+    rep = b.rep([add_box(b)], keyword="SHAPE_REPRESENTATION")
+    for _ in range(7):
+        rmap = b.add(f"REPRESENTATION_MAP(#{b.axis((0, 0, 0))},#{rep})")
+        items = [
+            b.add(f"MAPPED_ITEM('',#{rmap},#{b.axis((0, 0, 0))})") for _ in range(10)
+        ]
+        rep = b.rep(items, keyword="SHAPE_REPRESENTATION")
+    start = time.perf_counter()
+    scene = build(b)
+    assert time.perf_counter() - start < 10.0
+    assert len(scene.bodies) == 1  # every placement is the same
+    assert scene.stats.unsupported[f"placements beyond {MAX_PLACEMENTS:,}"] == 1
