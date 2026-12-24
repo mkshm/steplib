@@ -781,6 +781,8 @@ def build_scene(
             length_unit = placement.world_unit(rep_id)
         if kept is not None and item.id in kept.failed:
             continue
+        if placed_triangles > MAX_TRIANGLES:
+            continue  # past the budget: nothing more is built or placed
         if item.id not in built:
             try:
                 carriers = BrepTessellator.colour_carriers(item)

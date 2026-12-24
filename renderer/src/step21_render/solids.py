@@ -565,6 +565,8 @@ class SolidReader:
         """
         if depth > 64 or item.id in self._reading:
             raise RenderError(f"#{item.id}: the solid is defined by itself")
+        if len(self._reading) > 64:  # every solid being read is on one path
+            raise RenderError(f"#{item.id}: solids nested more than 64 deep")
         if item.id not in self._meshes:
             # A solid being read met again (a boolean through a replica of
             # itself) is a cycle, whatever depth each path restarts at.

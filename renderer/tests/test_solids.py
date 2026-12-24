@@ -828,3 +828,20 @@ def test_a_boolean_through_a_replica_of_itself_is_refused() -> None:
     scene = scene_of(b, solid_of(b, tree))
     assert scene.bodies == []
     assert sum(scene.stats.unsupported.values()) == 1
+
+
+def test_deep_chains_through_replicas_are_refused() -> None:
+    """Distinct booleans nested through replicas: bounded, not Python's limit."""
+    b = Brep()
+    x, y, z = (b.direction(d) for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+    op = b.add(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D"
+        f"('','','',#{x},#{y},#{b.point((0, 0, 0))},1.,#{z})"
+    )
+    tree = block(b, (0, 0, 0), (1, 1, 1))
+    for _ in range(300):
+        replica = b.add(f"SOLID_REPLICA('',#{tree},#{op})")
+        tree = boolean(b, "UNION", block(b, (0, 0, 0), (1, 1, 1)), replica)
+    scene = scene_of(b, solid_of(b, tree))
+    assert scene.bodies == []
+    assert sum(scene.stats.unsupported.values()) == 1

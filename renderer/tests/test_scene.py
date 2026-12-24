@@ -296,3 +296,27 @@ def test_placed_triangles_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     triangles = sum(body.mesh.triangle_count for body in scene.bodies)
     assert 0 < triangles <= 50 and len(scene.bodies) < 10
     assert scene.stats.unsupported["triangles beyond 50"] == 1
+
+
+def test_nothing_is_tessellated_past_the_triangle_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from typing import Any
+
+    from step21_render import scene as scene_module
+    from step21_render.brep import BrepTessellator
+
+    monkeypatch.setattr(scene_module, "MAX_TRIANGLES", 20)
+    made: list[int] = []
+    tessellate = BrepTessellator.tessellate
+
+    def counted(self: BrepTessellator, item: Any) -> Any:
+        made.append(item.id)
+        return tessellate(self, item)
+
+    monkeypatch.setattr(BrepTessellator, "tessellate", counted)
+    b = Brep()
+    b.rep([add_box(b, (3.0 * k, 0, 0), (3.0 * k + 1, 1, 1)) for k in range(5)])
+    scene = build(b)
+    assert len(scene.bodies) == 1  # 12 triangles; a second box would make 24
+    assert len(made) == 2  # the one past the budget is the last one built
