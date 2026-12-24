@@ -1,0 +1,41 @@
+# Reference documents (ISO standards, SMRL, AP242 HTML): copyright, supplied locally
+/docs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# uv / virtual environments (uv.lock and .python-version stay tracked)
+.venv/
+venv/
+
+# Build output: uv build (dist/), PyInstaller (renderer/build, renderer/dist)
+build/
+dist/
+
+# Test, coverage, lint and type-check caches
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Node (package.json only pulls in uv)
+node_modules/
+
+# Claude Code: personal settings and plan scratch workspaces
+.claude/settings.local.json
+.superpowers/
+
+# Point exports and screenshots written next to STEP files under tests/
+tests/data/**/*-points*.xyz
+tests/data/**/*.png
+
+# OS litter
+.DS_Store
+Thumbs.db
+desktop.ini
