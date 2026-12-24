@@ -1,0 +1,89 @@
+[project]
+name = "steplib"
+version = "2.11.0"
+description = "Dependency-free reader, writer and validator for ISO 10303-21:2016 (edition 3) STEP files"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+step21 = "step21.__main__:main"
+
+[dependency-groups]
+dev = [
+    "bandit>=1.8",
+    "hypothesis>=6.100",
+    "mypy>=1.13",
+    "pytest>=8",
+    "pytest-cov>=6",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# The distribution is "steplib" but the importable package is src/step21.
+module-name = "step21"
+
+[tool.uv.workspace]
+# renderer/ is the separate `step21-render` package (OpenGL viewer); it has
+# runtime dependencies (numpy, moderngl, ...) so it is kept out of steplib.
+members = ["renderer"]
+
+# --------------------------------------------------------------------------
+# Quality gates
+# --------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]   # import step21 and test helpers without installing
+
+[tool.coverage.run]
+source = ["step21"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "UP",       # pyupgrade (3.12 idioms, PEP 695)
+    "B",        # bugbear
+    "C4",       # comprehensions
+    "SIM",      # simplify
+    "RUF",      # ruff-specific
+    "D",        # pydocstyle (Google convention below)
+    "S",        # bandit-equivalent security checks
+]
+ignore = [
+    "D105",     # magic methods are self-describing
+    "D107",     # __init__ is documented on the class
+]
+
+[tool.ruff.lint.isort]
+known-local-folder = ["support"]   # tests/support.py, importable via pytest pythonpath
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "S101"]   # tests use bare asserts and descriptive names
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]

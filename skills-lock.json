@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "pdf-to-markdown": {
+      "commit": "3710b914ef4dae83b510c162ee920542ba82be21",
+      "computedHash": "722226c506597c472bc09709c99099ffc239cc98ebfa3e168213198582972e71",
+      "skillPath": "skills/pdf-to-markdown/SKILL.md",
+      "source": "aliceisjustplaying/claude-resources-monorepo",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

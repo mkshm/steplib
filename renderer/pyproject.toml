@@ -1,0 +1,93 @@
+[project]
+name = "step21-render"
+version = "0.19.0"
+description = "OpenGL renderer for STEP models read with step21 (B-rep tessellation + viewer)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "steplib",
+    "numpy>=2.0",
+    "mapbox-earcut>=1.0.2",
+    "moderngl>=5.10",
+    "glfw>=2.7",
+    "manifold3d>=3.5.5",
+]
+
+[project.scripts]
+step21-render = "step21_render.__main__:main"
+
+[tool.uv.sources]
+steplib = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "bandit>=1.8",
+    "hypothesis>=6.100",
+    "mypy>=1.13",
+    "pyinstaller>=6.22.3",
+    "pytest>=8",
+    "pytest-cov>=6",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "step21_render"
+
+# --------------------------------------------------------------------------
+# Quality gates (run from this directory)
+# --------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# ../tests provides `support` (step_text, DATA_DIR = the NIST corpus).
+pythonpath = ["src", "tests", "../tests"]
+markers = [
+    "gl: needs an OpenGL 3.3 context (skipped automatically when none can be created)",
+]
+
+[tool.coverage.run]
+source = ["step21_render"]
+# The interactive window loop needs a display and a human; its camera maths
+# lives in camera.py and is covered there.
+omit = ["*/step21_render/viewer.py"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+# ../src: step21 has no py.typed marker, so check against its source.
+mypy_path = "src,../src,../tests"
+
+[[tool.mypy.overrides]]
+# These ship no (complete) type information.
+module = ["glfw", "glfw.*", "manifold3d", "moderngl", "moderngl.*"]
+ignore_missing_imports = true
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "RUF", "D", "S"]
+ignore = ["D105", "D107"]
+
+[tool.ruff.lint.isort]
+known-local-folder = ["support", "render_support"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D", "S101"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv"]

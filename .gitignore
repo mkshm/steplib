@@ -1,6 +1,9 @@
 # Reference documents (ISO standards, SMRL, AP242 HTML): copyright, supplied locally
 /docs/
 
+# Test data (NIST corpus, real-world STEP files): supplied locally
+/tests/data/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -39,3 +42,6 @@ tests/data/**/*.png
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Windows "downloaded from the internet" markers copied into WSL
+*:Zone.Identifier
