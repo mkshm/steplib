@@ -415,6 +415,11 @@ def _keyword(exc: step21.StepError, inst: EntityInstance) -> str:
 #: would otherwise ask for billions of placements. What is beyond is left
 #: out and counted in `SceneStats.unsupported`.
 MAX_PLACEMENTS = 250_000
+#: The most triangles the drawn bodies hold together: each distinct
+#: placement of an item is its own transformed copy, so a large part placed
+#: many ways could exhaust memory. Placements beyond are left out and
+#: counted in `SceneStats.unsupported`.
+MAX_TRIANGLES = 20_000_000
 
 
 class _Placement:
@@ -424,6 +429,7 @@ class _Placement:
         self.model = model
         self._unsupported = unsupported
         self._visits = 0
+        self._lists: dict[int, list[EntityInstance]] = {}
         self._operands = operand_ids(model)
         self.reps: dict[int, list[Any]] = {}
         self.excluded: set[int] = set()
@@ -481,7 +487,12 @@ class _Placement:
                         unsupported[_keyword(exc, item)] += 1
 
     def _items(self, rep_id: int) -> list[EntityInstance]:
-        """A representation's items (dangling references are left out)."""
+        """A representation's items (dangling references are left out), cached."""
+        if rep_id not in self._lists:
+            self._lists[rep_id] = self._item_list(rep_id)
+        return self._lists[rep_id]
+
+    def _item_list(self, rep_id: int) -> list[EntityInstance]:
         return [
             self.model[v.id]
             for v in self.reps[rep_id][1]
@@ -561,6 +572,8 @@ class _Placement:
             if rep_id in self.excluded or rep_id in self.mapped:
                 continue
             for matrix in self.world(rep_id):
+                if self._visits > MAX_PLACEMENTS:
+                    break
                 yield from self._expand(rep_id, matrix, 0)
         if self._visits > MAX_PLACEMENTS:
             self._unsupported[f"placements beyond {MAX_PLACEMENTS:,}"] += 1
@@ -568,6 +581,8 @@ class _Placement:
     def _expand(
         self, rep_id: int, matrix: FloatArray, depth: int
     ) -> Iterator[tuple[EntityInstance, FloatArray, int]]:
+        if self._visits > MAX_PLACEMENTS:
+            return
         for item in self._items(rep_id):
             self._visits += 1
             if self._visits > MAX_PLACEMENTS:
@@ -753,6 +768,7 @@ def build_scene(
         return lambda: report(TESSELLATION_SHARE * min(done / total, 1.0), what)
 
     report(0.0, "using the kept meshes" if kept else f"tessellating 0/{total}")
+    placed_triangles = 0
     for item, matrix, rep_id in placed:
         key = (item.id, np.round(matrix, 9).tobytes())
         if key in seen:
@@ -833,6 +849,11 @@ def build_scene(
             if any(item.has_type(k) for k in TESSELLATED_ROOTS)
             else ("solid" if any(item.has_type(k) for k in _SOLIDS) else "shell")
         )
+        placed_triangles += mesh.triangle_count
+        if placed_triangles > MAX_TRIANGLES:
+            beyond = f"triangles beyond {MAX_TRIANGLES:,}"
+            stats.unsupported[beyond] = 1  # once, however many are left out
+            continue
         if not np.allclose(matrix, np.eye(4)):
             mesh = mesh.transformed(matrix)
             edges = (edges.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]).reshape(

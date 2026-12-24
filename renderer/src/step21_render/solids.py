@@ -536,6 +536,7 @@ class SolidReader:
         self.tol = tessellator.tol
         self.angle_unit = tessellator.angle_unit
         self._meshes: dict[int, SolidMesh] = {}
+        self._reading: set[int] = set()  # solids being read (cycle check)
         self._manifolds: dict[int, manifold3d.Manifold] = {}
 
     def _sew(self, mesh: SolidMesh) -> manifold3d.Manifold:
@@ -562,10 +563,16 @@ class SolidReader:
             UnsupportedEntityError: For solids that are not handled.
             RenderError: For malformed solids.
         """
-        if depth > 64:
+        if depth > 64 or item.id in self._reading:
             raise RenderError(f"#{item.id}: the solid is defined by itself")
         if item.id not in self._meshes:
-            self._meshes[item.id] = self._read(item, depth)
+            # A solid being read met again (a boolean through a replica of
+            # itself) is a cycle, whatever depth each path restarts at.
+            self._reading.add(item.id)
+            try:
+                self._meshes[item.id] = self._read(item, depth)
+            finally:
+                self._reading.discard(item.id)
         return self._meshes[item.id]
 
     def _read(self, item: EntityInstance, depth: int) -> SolidMesh:

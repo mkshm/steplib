@@ -1950,7 +1950,7 @@ class Interpreter:
         value = self._constants[key]
         if value is _CONSTANT_PENDING:
             raise EvalError(f"constant {key} depends on itself")
-        return value.copy() if isinstance(value, Agg) else value
+        return self._copy(value) if isinstance(value, Agg) else value
 
     def call(self, name: str, args: Sequence[ex.Expr], env: _Env) -> object:
         """Call a function, built-in function or entity constructor."""
@@ -2020,7 +2020,7 @@ class Interpreter:
         for n in names:  # after all are bound: bounds may name other parameters
             v = frame.vars[n]
             if not _is_var(fn, n):
-                copied = v.copy() if isinstance(v, Agg) else v
+                copied = self._copy(v) if isinstance(v, Agg) else v
                 frame.vars[n] = self.assigned(
                     copied, frame.types[n], frame, declared=False
                 )
@@ -2133,6 +2133,7 @@ class Interpreter:
             lo = self._const_int(node.low, env)
             hi = self._const_int(node.high, env)
             if lo is not None and hi is not None and 0 <= hi - lo < 1_000_000:
+                self.tick(hi - lo + 1)
                 return Agg([None] * (hi - lo + 1), "ARRAY", lo, lo, hi)
         return None
 
@@ -2249,6 +2250,7 @@ class Interpreter:
                         f"[{declared_lo}:{declared_hi}] (8.2.1)"
                     )
                 if size - len(items) < 1_000_000:
+                    self.tick(size - len(items))
                     items = items + [None] * (size - len(items))
         else:
             if value.kind == "ARRAY":
@@ -2318,10 +2320,13 @@ class Interpreter:
             for y in rest[i + 1 : 500]
         )
 
-    @staticmethod
-    def _copy(v: object) -> object:
-        """Copy mutable values (aggregates, constructed entities)."""
+    def _copy(self, v: object) -> object:
+        """Copy mutable values (aggregates, constructed entities).
+
+        An aggregate's copy counts its elements against the step budget.
+        """
         if isinstance(v, Agg):
+            self.tick(len(v.items))
             return v.copy()
         if isinstance(v, NewEntity):
             return NewEntity({k: list(vs) for k, vs in v.partials.items()}, v.types())
@@ -2342,7 +2347,7 @@ class Interpreter:
             case ex.Assignment(target=target, value=value):
                 # 13.3.1: an entity is assigned by reference, other values copied
                 v = self.eval(value, env)
-                self.assign(target, v.copy() if isinstance(v, Agg) else v, env)
+                self.assign(target, self._copy(v) if isinstance(v, Agg) else v, env)
             case ex.ProcedureCall(name=name, args=args):
                 self.call_procedure(name, args, env)
             case ex.If(condition=cond, then=then, otherwise=otherwise):

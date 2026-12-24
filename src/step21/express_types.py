@@ -1033,6 +1033,9 @@ def _builtin(name: str, v: object) -> object:
 #: is left unfolded (a hostile schema could otherwise ask for a number of
 #: billions of digits in one `**` or a chain of `*`).
 FOLD_BITS: Final = 4096
+#: Likewise the longest string it builds by `+` (doubling constants would
+#: otherwise reach any length in a few dozen steps).
+FOLD_CHARS: Final = 1 << 16
 
 
 def _too_big(op: str, x: int, y: int) -> bool:
@@ -1073,7 +1076,7 @@ def _binary(op: str, a: object, b: object) -> object:
         return NOVALUE
     if isinstance(a, str) and isinstance(b, str):
         if op == "+":
-            return a + b
+            return a + b if len(a) + len(b) <= FOLD_CHARS else NOVALUE
         if op in ("=", "<>", "<", ">", "<=", ">="):
             return _compare(op, a, b)
         return NOVALUE

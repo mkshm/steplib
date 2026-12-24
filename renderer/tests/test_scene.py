@@ -247,3 +247,52 @@ def test_placements_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     assert time.perf_counter() - start < 10.0
     assert len(scene.bodies) == 1  # every placement is the same
     assert scene.stats.unsupported[f"placements beyond {MAX_PLACEMENTS:,}"] == 1
+
+
+def test_item_lists_are_read_once_and_not_after_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past the placement limit no representation's items are listed again."""
+    from step21.model import EntityInstance
+
+    from step21_render import scene as scene_module
+
+    monkeypatch.setattr(scene_module, "MAX_PLACEMENTS", 2_000)
+    calls: list[int] = []
+    listed = scene_module._Placement._item_list
+
+    def counted(self: scene_module._Placement, rep_id: int) -> list[EntityInstance]:
+        calls.append(rep_id)
+        return listed(self, rep_id)
+
+    monkeypatch.setattr(scene_module._Placement, "_item_list", counted)
+    b = Brep()
+    rep = b.rep([add_box(b)], keyword="SHAPE_REPRESENTATION")
+    for _ in range(5):
+        rmap = b.add(f"REPRESENTATION_MAP(#{b.axis((0, 0, 0))},#{rep})")
+        items = [
+            b.add(f"MAPPED_ITEM('',#{rmap},#{b.axis((0, 0, 0))})") for _ in range(10)
+        ]
+        rep = b.rep(items, keyword="SHAPE_REPRESENTATION")
+    for k in range(30):  # parts drawn on their own, after the limit is reached
+        b.rep([add_box(b, (k + 2.0, 0, 0), (k + 3.0, 1, 1))])
+    build(b)
+    assert len(calls) == len(set(calls))
+
+
+def test_placed_triangles_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A part placed many ways: copies stop at the triangle budget."""
+    from step21_render import scene as scene_module
+
+    monkeypatch.setattr(scene_module, "MAX_TRIANGLES", 50)
+    b = Brep()
+    child = b.rep([add_box(b)], keyword="SHAPE_REPRESENTATION")
+    rmap = b.add(f"REPRESENTATION_MAP(#{b.axis((0, 0, 0))},#{child})")
+    items = [
+        b.add(f"MAPPED_ITEM('',#{rmap},#{b.axis((0, 0, 5.0 * k))})") for k in range(10)
+    ]
+    b.rep(items, keyword="SHAPE_REPRESENTATION")
+    scene = build(b)
+    triangles = sum(body.mesh.triangle_count for body in scene.bodies)
+    assert 0 < triangles <= 50 and len(scene.bodies) < 10
+    assert scene.stats.unsupported["triangles beyond 50"] == 1

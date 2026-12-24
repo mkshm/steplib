@@ -810,3 +810,21 @@ def test_shared_boolean_operands_are_evaluated_once() -> None:
     body = body_of(b, solid_of(b, tree))
     assert time.perf_counter() - start < 5.0
     assert body.mesh.volume() == pytest.approx(1.0)
+
+
+def test_a_boolean_through_a_replica_of_itself_is_refused() -> None:
+    """#bool = UNION(block, replica of #bool): a cycle, reported, not recursed."""
+    b = Brep()
+    one = block(b, (0, 0, 0), (1, 1, 1))
+    x, y, z = (b.direction(d) for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1)))
+    op = b.add(
+        "CARTESIAN_TRANSFORMATION_OPERATOR_3D"
+        f"('','','',#{x},#{y},#{b.point((5, 0, 0))},1.,#{z})"
+    )
+    tree = b._next
+    replica = tree + 1
+    assert boolean(b, "UNION", one, replica) == tree
+    assert b.add(f"SOLID_REPLICA('',#{tree},#{op})") == replica
+    scene = scene_of(b, solid_of(b, tree))
+    assert scene.bodies == []
+    assert sum(scene.stats.unsupported.values()) == 1

@@ -1243,8 +1243,9 @@ def test_attribute_renamed_twice_after_a_group_reference() -> None:
         ("**", 10**4000, 64),  # the exponent is small, the result is not
         ("**", 1e300, 2.0),  # float overflow
         ("*", 10**3000, 10**3000),
+        ("+", "a" * 40_000, "b" * 40_000),
     ],
-    ids=["huge-power", "float-overflow", "huge-product"],
+    ids=["huge-power", "float-overflow", "huge-product", "huge-string"],
 )
 def test_the_folder_refuses_huge_results(op: str, x: float, y: float) -> None:
     from step21.express_types import NOVALUE, _binary
@@ -1257,3 +1258,4 @@ def test_the_folder_still_folds_ordinary_powers() -> None:
 
     assert _binary("**", 2, 64) == 2**64
     assert _binary("*", 10**100, 10**100) == 10**200
+    assert _binary("+", "ab", "cd") == "abcd"

@@ -488,3 +488,33 @@ def test_concatenation_counts_against_the_budget(schema: Schema) -> None:
     assert it.evaluate("'ab' + 'cd'") == "abcd"
     with pytest.raises(EvalError, match="budget"):
         it.evaluate("[1 : 600] + [2 : 600]")
+
+
+_SIZES = """
+SCHEMA sizes;
+ENTITY thing; END_ENTITY;
+FUNCTION blank : INTEGER;
+  LOCAL a : ARRAY [1:900000] OF INTEGER; END_LOCAL;
+  RETURN (1);
+END_FUNCTION;
+FUNCTION padded : INTEGER;
+  LOCAL a : ARRAY [1:900000] OF OPTIONAL INTEGER; END_LOCAL;
+  a := [1];
+  RETURN (1);
+END_FUNCTION;
+FUNCTION copies(n : INTEGER) : INTEGER;
+  LOCAL l : LIST OF INTEGER := [0 : 5000]; m : LIST OF INTEGER; END_LOCAL;
+  REPEAT i := 1 TO n; m := l; END_REPEAT;
+  RETURN (1);
+END_FUNCTION;
+END_SCHEMA;
+"""
+
+
+@pytest.mark.parametrize("expr", ["blank()", "padded()", "copies(100)"])
+def test_array_space_and_copies_count_against_the_budget(expr: str) -> None:
+    schema = Schema.from_express(_SIZES)
+    it = Interpreter(model_of("#1=THING();", schema="SIZES"), schema, budget=100_000)
+    assert it.evaluate("copies(1)") == 1
+    with pytest.raises(EvalError, match="budget"):
+        it.evaluate(expr)
