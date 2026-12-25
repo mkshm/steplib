@@ -46,7 +46,7 @@ def _step(tmp_path: Path) -> Path:
 def _groups() -> list[PointGroup]:
     return [
         PointGroup("Bore A", 0.5, 0.25, [[(0, 12), (0, 14)], [(1, 7)]]),
-        PointGroup("Top", 2.0, 0.0, [[(0, 3)]]),
+        PointGroup("Top", 2.0, 0.0, [[(0, 3)]], min_points=12),
     ]
 
 
@@ -98,6 +98,16 @@ def _bad(change: str) -> str:
             g["spacing"] = True
         case "offset":
             g["offset"] = -1
+        case "min text":
+            g["min_points"] = "5"
+        case "min fraction":
+            g["min_points"] = 2.5
+        case "min bool":
+            g["min_points"] = True
+        case "min negative":
+            g["min_points"] = -1
+        case "min huge":
+            g["min_points"] = 10**6
         case "short ref":
             g["features"] = [[[1]]]
         case "text ref":
@@ -130,6 +140,11 @@ def _bad(change: str) -> str:
         "negative",
         "bool",
         "offset",
+        "min text",
+        "min fraction",
+        "min bool",
+        "min negative",
+        "min huge",
         "short ref",
         "text ref",
         "bool ref",
@@ -328,3 +343,20 @@ def test_check_group_bounds_by_model_size() -> None:
         "Offset"
     }
     assert check_group(PointGroup("A", 1.0, 0.0), [], diagonal=1000.0) == {}
+
+
+def test_older_files_have_no_minimum(tmp_path: Path) -> None:
+    step = _step(tmp_path)
+    path = store_path(step)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(_good()))  # no "min_points"
+    loaded, messages = load_groups(step)
+    assert messages == [] and [g.min_points for g in loaded] == [0, 0]
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"), [(0, True), (10_000, True), (10_001, False), (-1, False)]
+)
+def test_check_minimum_points(value: int, ok: bool) -> None:
+    group = PointGroup("A", 1.0, 0.0, min_points=value)
+    assert ("Minimum" not in check_group(group, [], 10.0)) == ok

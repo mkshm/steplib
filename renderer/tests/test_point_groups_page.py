@@ -199,6 +199,32 @@ def test_typed_values_beyond_the_slider(tmp_path: Path) -> None:
     assert page.editing.offset == pytest.approx(500)
 
 
+def test_minimum_points_slider_and_field(tmp_path: Path) -> None:
+    path, scene = write_model(tmp_path)
+    page = PointGroupsPage(scene, path)
+    d = Driver(page, scene)
+    d.click("groups:add")
+    assert page.editing is not None and page.editing.min_points == 0
+    assert "off" in d.texts() or d.has("groups:min-points")
+    d.click("groups:min-points")  # the track's middle
+    assert page.editing.min_points == 25
+    d.type("groups:min-points-value", "400")  # beyond the slider
+    assert page.editing.min_points == 400
+    d.type("groups:min-points-value", "2.6")
+    assert page.editing.min_points == 3
+    d.type("groups:min-points-value", "20000")
+    assert "Minimum" in page.errors
+    assert "the minimum points must be" in d.texts()
+    d.type("groups:min-points-value", "1e300")
+    assert "Minimum" in page.errors
+    d.type("groups:min-points-value", "7")
+    assert not page.errors
+    page.picked(pick(BOX, planes(scene)[0]))
+    d.click("groups:save")
+    stored, _ = load_groups(path)
+    assert stored[0].min_points == 7
+
+
 def test_the_estimate_warns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import step21_render.gui.panel.point_groups_page as module
 

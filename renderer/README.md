@@ -171,7 +171,9 @@ On `DWG0302716` (3,601 faces, 8 cores) opening takes about 21 s with them and
   own **Point spacing** and **Edge offset** (a slider, log scale from 0.02 %
   to 5 % of the model's size for the spacing, 0 to 5 % for the offset, and
   a typed value in the model's unit that may go beyond either range; the
-  page warns above about a million points), and its faces, picked in the
+  page warns above about a million points), its **Minimum points per face**
+  (a slider from off to 50, or a typed whole number up to 10,000), and its
+  faces, picked in the
   view: **Pick faces**, then each click on a face adds it or, clicked again,
   removes it, until **Done picking** (Esc cancels). The faces of one placed
   part lying on the same cylinder (same axis line and radius) or the same
@@ -204,6 +206,25 @@ On `DWG0302716` (3,601 faces, 8 cores) opening takes about 21 s with them and
   is kept from the feature's outer edges only - its ends and, on a part
   ring, the edges where the circle is missing - not from the seams between
   its faces (or a face's own seam).
+  On every face the edge offset is kept from **harsh edges** only: where
+  the two faces meeting at the edge are not smooth and continuous - an edge
+  break, a chamfer, perpendicular faces, any angle between their tangent
+  planes above 1 degree at some point of the edge - or where the edge bounds
+  no other face (a surface model's border). Across a smooth edge (a fillet
+  meeting the face tangentially, a face split on one surface) the points run
+  on to the edge. An edge whose faces' normals cannot be found everywhere
+  along it (a pole, an apex) counts as harsh.
+  A face that the spacing and offset leave with fewer than the group's
+  **minimum points** (a small face, or one narrower than twice the offset)
+  is sampled again: finer (the spacing divided by the square root of 2 each
+  round, down to a millionth of the model's size) while the face has fewer
+  points than the minimum even without the offset, then with the offset
+  halved (in the end 0) while the offset is what removes them. The points
+  stay an even grid at the final spacing, so a face may get somewhat more
+  than the minimum. A cylinder or cone feature is made finer as a whole,
+  until each of its faces has the minimum, so its rings stay even. A face's
+  grid is not taken past two million points; the page reports the faces
+  sampled finer and any still under the minimum.
   The points come from the B-rep, not the mesh: each is the face's own
   surface evaluated at a parameter pair (closed forms for planes, cylinders,
   cones, spheres and tori; B-spline evaluation; extrusions and revolutions
@@ -226,7 +247,7 @@ On `DWG0302716` (3,601 faces, 8 cores) opening takes about 21 s with them and
   sphere's poles); a point is kept when the face's bounds enclose it - the
   same parameter-space rings the tessellator builds, from edges sampled at a
   millionth of the model's size - and it is at least the offset (in 3-D)
-  from every edge of its face. A face is picked on one placement of its
+  from every harsh edge of its face. A face is picked on one placement of its
   item. Swept and CSG solids, booleans and triangulated items are not
   B-reps and cannot be picked.
   **Coordinates** chooses the coordinate system written: `STEP` (the file's

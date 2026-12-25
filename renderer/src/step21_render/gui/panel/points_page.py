@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 SPACING = (2e-4, 5e-2)
 #: Largest edge offset, as a fraction of the model's diagonal.
 OFFSET = 5e-2
+#: The minimum-points slider's top (more can be typed).
+MIN_POINTS = 50
 
 
 def nice(value: float) -> float:
@@ -174,7 +176,9 @@ class PointsPage:
             self._say(
                 ui,
                 f"{i + 1}. {g.name}: every {g.spacing:g} {u}, edge offset "
-                f"{g.offset:g} {u}, ~{about:,} points",
+                f"{g.offset:g} {u}, "
+                + (f"at least {g.min_points:,} per face, " if g.min_points else "")
+                + f"~{about:,} points",
             )
         if self.groups is not None and self.groups.editing is not None:
             ready = False
@@ -205,7 +209,11 @@ class PointsPage:
             "the surface, points a spacing apart along each row; a cylinder "
             "or cone goes in full rings, all its faces together. A point is "
             "kept inside its face and at least the edge offset from the "
-            f"feature's edges. Faces in no group get none. {bodies} B-rep "
+            "feature's harsh edges (faces meeting at an angle, or an open "
+            "border; not tangent edges such as a fillet's). A face left with "
+            "fewer than its group's minimum points is sampled finer, or "
+            "nearer its edges, until it has them. Faces in no "
+            f"group get none. {bodies} B-rep "
             "item(s).",
             dim,
         )
@@ -267,6 +275,18 @@ class PointsPage:
                 ui.theme.heading,
             )
         w.pair(ui, "Faces", f"{cloud.faces:,} ({cloud.empty_faces:,} got none)")
+        if cloud.denser:
+            w.pair(
+                ui,
+                "Sampled finer",
+                f"{cloud.denser:,} faces (for the minimum points)",
+            )
+        if cloud.short:
+            self._say(
+                ui,
+                f"{cloud.short:,} faces still have fewer than the minimum points.",
+                ui.theme.heading,
+            )
         if cloud.reoriented:
             w.pair(
                 ui, "Normals reversed", f"{cloud.reoriented:,} faces (into the solid)"

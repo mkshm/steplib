@@ -38,8 +38,13 @@ each with its group's spacing and offset. A feature on a cylinder or cone
 `sample_rings` instead of the per-face layout: rows a spacing apart along
 the first face's axis, each one ring at an even pitch all the way round,
 whichever face a point falls on, the offset kept from the feature's outer
-edges only (not the seams it contains). `sample_scene` (every face) stays
-for the material and mesh-normal checks.
+edges only (not the seams it contains). The exporter keeps the offset from
+*harsh* edges only (`HarshEdges`): where the two faces meeting at an edge
+are not tangent-continuous (an edge break, a chamfer, perpendicular faces)
+or where the edge bounds no other face; across a smooth edge (a fillet's
+tangent edge, a face split on one surface) the points run on to the edge.
+`sample_scene` (every face) stays for the material and mesh-normal checks,
+with the offset from every edge.
 """
 
 from __future__ import annotations
@@ -48,7 +53,7 @@ import math
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,10 +69,10 @@ from .geometry import FloatArray, Frame, IntArray, Tolerance, kind
 from .progress import Progress as Tasks
 from .scene import Scene
 from .surfaces import Cone, Cylinder, Plane, Surface
-from .tessellate import FaceLoop, face_rings, newell_normal
+from .tessellate import FaceLoop, LoopPiece, face_rings, newell_normal
 
 if TYPE_CHECKING:  # material imports this module
-    from .features import FaceGeometry
+    from .features import FaceGeometry, FeatureReader
     from .material import MaterialClassifier
     from .point_groups import PointGroup
 
@@ -193,6 +198,24 @@ def _segments(loops: list[FaceLoop]) -> tuple[FloatArray, FloatArray]:
     return np.concatenate(starts), np.concatenate(ends)
 
 
+#: Which edges keep the offset: `harsh(edge_id)`; None: every edge.
+type EdgeFilter = Callable[[int], bool] | None
+
+
+def _clear_of(
+    pieces: Iterable[LoopPiece], harsh: EdgeFilter
+) -> tuple[FloatArray, FloatArray]:
+    """The segments `(starts, ends)` of the pieces whose edges keep the offset."""
+    starts, ends = [], []
+    for piece in pieces:
+        if len(piece.points) >= 2 and (harsh is None or harsh(piece.edge_id)):
+            starts.append(piece.points[:-1])
+            ends.append(piece.points[1:])
+    if not starts:
+        return np.empty((0, 3)), np.empty((0, 3))
+    return np.concatenate(starts), np.concatenate(ends)
+
+
 def far_from(
     points: FloatArray, starts: FloatArray, ends: FloatArray, offset: float
 ) -> FloatArray:
@@ -268,6 +291,7 @@ def sample_face(
     same_sense: bool,
     spacing: float,
     offset: float = 0.0,
+    harsh: EdgeFilter = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Points and unit normals on one face (see the module).
 
@@ -278,6 +302,7 @@ def sample_face(
         same_sense: The face normal is the surface normal.
         spacing: Distance between neighbouring points.
         offset: Least distance from the face's edges.
+        harsh: Which edges keep the offset, by edge id (None: all).
 
     Returns:
         `(points, normals)`, each (n, 3).
@@ -311,8 +336,19 @@ def sample_face(
     points, normals = points[good], normals[good]
     if not same_sense:
         normals = -normals
-    keep = far_from(points, *_segments(loops), offset)
+    keep = _face_clear(points, loops, offset, harsh)
     return points[keep], normals[keep]
+
+
+def _face_clear(
+    points: FloatArray, loops: list[FaceLoop], offset: float, harsh: EdgeFilter
+) -> FloatArray:
+    """Which of a face's points are at least `offset` from its (harsh) edges."""
+    if not offset > 0.0:  # nothing to keep clear of: edges not judged
+        return np.ones(len(points), dtype=bool)
+    pieces = (piece for loop in loops for piece in loop.pieces)
+    out: FloatArray = far_from(points, *_clear_of(pieces, harsh), offset)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -357,7 +393,10 @@ def _largest_gap_end(angles: FloatArray) -> tuple[float, float, float]:
 
 
 def sample_rings(
-    faces: Sequence[FaceGeometry], spacing: float, offset: float
+    faces: Sequence[FaceGeometry],
+    spacing: float,
+    offset: float,
+    harsh: EdgeFilter = None,
 ) -> tuple[FloatArray, FloatArray, IntArray]:
     """Points on the faces of one cylinder or cone, in full rings.
 
@@ -371,12 +410,13 @@ def sample_rings(
     start of the first face's own arc. A ring point is kept on the face
     whose bounds hold it, at least `offset` from the feature's outer edges:
     edges two of its faces share, or a face's own seam, are inside the
-    feature and keep no clearance.
+    feature and keep no clearance, nor do outer edges `harsh` declines.
 
     Args:
         faces: The feature's faces, the first one picked first.
         spacing: Distance between neighbouring points.
         offset: Least distance from the feature's outer edges.
+        harsh: Which outer edges keep the offset, by edge id (None: all).
 
     Returns:
         `(points, normals, owner)` in item coordinates: unit normals out of
@@ -475,19 +515,32 @@ def sample_rings(
             normals[mine] = sign * surface.normals(uv[:, 0], uv[:, 1])
     good = np.linalg.norm(normals, axis=1) > 0.5  # not at the apex
     points, normals, owner = points[good], normals[good], owner[good]
-    # The feature's outer edges: those not shared inside it.
+    clear = _ring_clear(faces, points, offset, harsh)
+    return points[clear], normals[clear], owner[clear]
+
+
+def _ring_clear(
+    faces: Sequence[FaceGeometry], points: FloatArray, offset: float, harsh: EdgeFilter
+) -> FloatArray:
+    """Which ring points are at least `offset` from the feature's outer edges.
+
+    The outer edges are those not shared inside the feature.
+    """
+    if not offset > 0.0:  # nothing to keep clear of: edges not judged
+        return np.ones(len(points), dtype=bool)
     uses = Counter(p.edge_id for g in faces for lp in g.loops for p in lp.pieces)
-    starts, ends = [], []
-    for g in faces:
-        for lp in g.loops:
-            for piece in lp.pieces:
-                if uses[piece.edge_id] == 1 and len(piece.points) >= 2:
-                    starts.append(piece.points[:-1])
-                    ends.append(piece.points[1:])
-    if starts:
-        clear = far_from(points, np.concatenate(starts), np.concatenate(ends), offset)
-        points, normals, owner = points[clear], normals[clear], owner[clear]
-    return points, normals, owner
+    outer = [
+        piece
+        for g in faces
+        for lp in g.loops
+        for piece in lp.pieces
+        if uses[piece.edge_id] == 1
+    ]
+    starts, ends = _clear_of(outer, harsh)
+    if not len(starts):
+        return np.ones(len(points), dtype=bool)
+    out: FloatArray = far_from(points, starts, ends, offset)
+    return out
 
 
 def plane_of(loops: list[FaceLoop]) -> Plane:
@@ -723,6 +776,105 @@ def estimate(scene: Scene, spacing: float) -> int:
     return round(area / (spacing * spacing))
 
 
+#: Two faces are smooth across an edge (tangent-continuous) where their
+#: tangent planes agree within this angle (degrees) at every edge sample.
+SMOOTH_ANGLE = 1.0
+#: An edge sample this far (relative to the model's diagonal) from a face's
+#: surface, as `Surface.invert` finds it, leaves the edge harsh.
+_ON_SURFACE = 1e-5
+
+
+class HarshEdges:
+    """Which edges of the scene's B-rep bodies are harsh (keep the offset).
+
+    An edge is *smooth* when it bounds exactly two faces of its body and
+    their tangent planes agree within `SMOOTH_ANGLE` at each of its samples
+    (the normals of their exact surfaces, compared up to sign, so a face
+    the file orients wrongly does not make its edges harsh), or when it is
+    a seam of one face (the surface continues across it). Any other edge is
+    harsh: the faces meet at an angle (an edge break, a chamfer,
+    perpendicular faces), it bounds one face only (an open shell's border),
+    or more than two, or a normal cannot be found at some sample (a pole or
+    apex, a sample off a surface). Never guessed smooth: anything undecided
+    keeps the offset, as every edge did before.
+
+    Args:
+        reader: The scene's face reader (its geometry is shared).
+    """
+
+    def __init__(self, reader: FeatureReader) -> None:
+        self.reader = reader
+        lo, hi = reader.scene.bounds()
+        self._tolerance = _ON_SURFACE * (float(np.linalg.norm(hi - lo)) or 1.0)
+        self._cos = math.cos(math.radians(SMOOTH_ANGLE))
+        self._faces: dict[int, dict[int, list[int]]] = {}
+        self._harsh: dict[tuple[int, int], bool] = {}
+
+    def of(self, body: int) -> Callable[[int], bool]:
+        """`harsh(edge_id)` for one body's edges."""
+        return lambda edge: self.harsh(body, edge)
+
+    def _edge_faces(self, body: int) -> dict[int, list[int]]:
+        """Each edge of a body and the faces it bounds, once per use."""
+        if body not in self._faces:
+            faces: defaultdict[int, list[int]] = defaultdict(list)
+            try:
+                ids = self.reader.face_ids(body)
+            except AlignmentError:
+                ids = []
+            for face in ids:
+                try:
+                    loops = self.reader.geometry(body, face).loops
+                except AlignmentError:
+                    continue
+                for loop in loops:
+                    for piece in loop.pieces:
+                        faces[piece.edge_id].append(face)
+            self._faces[body] = dict(faces)
+        return self._faces[body]
+
+    def harsh(self, body: int, edge: int) -> bool:
+        """Whether the faces of `body` meeting at `edge` are not smooth there."""
+        key = (body, edge)
+        if key not in self._harsh:
+            self._harsh[key] = self._judge(body, edge)
+        return self._harsh[key]
+
+    def _judge(self, body: int, edge: int) -> bool:
+        faces = self._edge_faces(body).get(edge, [])
+        distinct = sorted(set(faces))
+        if len(faces) == 2 and len(distinct) == 1:
+            return False  # a seam: the face's surface continues across it
+        if len(faces) != 2 or len(distinct) != 2:
+            return True
+        geometries = [self.reader.geometry(body, f) for f in distinct]
+        piece = next(
+            p for lp in geometries[0].loops for p in lp.pieces if p.edge_id == edge
+        )
+        normals = [self._normals(g.surface, piece.points) for g in geometries]
+        if normals[0] is None or normals[1] is None:
+            return True
+        agree = np.abs((normals[0] * normals[1]).sum(axis=1))
+        return not bool((agree >= self._cos).all())
+
+    def _normals(self, surface: Surface, points: FloatArray) -> FloatArray | None:
+        """Unit normals of `surface` at `points` (None: one is not found)."""
+        try:
+            with np.errstate(all="ignore"):
+                uv = surface.invert(points)
+                on = surface.evaluate(uv[:, 0], uv[:, 1])
+                normals = surface.normals(uv[:, 0], uv[:, 1])
+        except (RenderError, ValueError, IndexError, FloatingPointError):
+            return None
+        gap = np.linalg.norm(on - points, axis=1)
+        length = np.linalg.norm(normals, axis=1)
+        if not (np.isfinite(gap).all() and (gap <= self._tolerance).all()):
+            return None
+        if not (np.isfinite(length).all() and (length > 0.5).all()):
+            return None
+        return normals
+
+
 @dataclass(slots=True)
 class GroupCloud(PointCloud):
     """The points of point groups, group after group (see `sample_groups`).
@@ -730,10 +882,82 @@ class GroupCloud(PointCloud):
     Attributes:
         counts: Points per group, in the groups' order.
         missing: Picked faces not in the scene (a body or face gone).
+        denser: Faces the spacing and offset left under their group's
+            `min_points`, sampled finer (or nearer their edges) for it.
+        short: Of those, faces still under it (`MAX_CANDIDATES` or the
+            least spacing reached first).
     """
 
     counts: list[int] = field(default_factory=list)
     missing: int = 0
+    denser: int = 0
+    short: int = 0
+
+
+#: While a face is sampled finer for `PointGroup.min_points`, its grid (or
+#: its ring feature's) is not taken past this many points.
+MAX_CANDIDATES = 2_000_000
+#: Each finer round divides the spacing by this.
+_FINER = math.sqrt(2.0)
+
+#: A grid of one face or one ring feature: points, normals, face of each.
+type _Grid = tuple[FloatArray, FloatArray, IntArray]
+
+
+def least_points(
+    grid: Callable[[float], _Grid],
+    clear: Callable[[FloatArray, float], FloatArray],
+    faces: int,
+    spacing: float,
+    offset: float,
+    least: int,
+    floor: float,
+) -> tuple[_Grid, int, int]:
+    """Sample until each face has at least `least` points (if it can).
+
+    `grid(spacing)` gives the points inside the faces, `clear(points,
+    offset)` those far enough from their edges. While a face has fewer than
+    `least` clear points: if some such face has fewer than `least` points
+    at all, it is smaller than the spacing, so the spacing is divided by
+    √2 (not below `floor`, nor past `MAX_CANDIDATES` points); otherwise the
+    offset removes them (a face narrower than twice the offset), so the
+    offset is halved (below `floor`: 0). The points stay a regular grid at
+    the final spacing, so a face may get more than `least`.
+
+    Args:
+        grid: The points at a spacing.
+        clear: Which of them keep the offset.
+        faces: How many faces the grid covers (owner indices below it).
+        spacing: The group's spacing.
+        offset: The group's offset.
+        least: Least points per face (0: none asked for).
+        floor: The least spacing, and least offset other than 0.
+
+    Returns:
+        `(grid kept, faces made denser, faces still short)`.
+    """
+    points, normals, owner = grid(spacing)
+    first: int | None = None
+    while True:
+        keep = clear(points, offset)
+        kept = np.bincount(owner[keep], minlength=faces)
+        short = kept < least
+        if first is None:
+            first = int(short.sum())
+        if not short.any():
+            break
+        room = np.bincount(owner, minlength=faces)
+        if (room[short] < least).any():
+            finer = max(floor, spacing / _FINER)
+            if not finer < spacing or len(points) * 2 > MAX_CANDIDATES:
+                break
+            spacing = finer
+            points, normals, owner = grid(spacing)
+        elif offset > 0.0:
+            offset = offset / 2 if offset / 2 >= floor else 0.0
+        else:  # pragma: no cover - no offset keeps every point (room == kept)
+            break
+    return (points[keep], normals[keep], owner[keep]), first, int(short.sum())
 
 
 def _is_ring(geometry: FaceGeometry) -> bool:
@@ -752,7 +976,10 @@ def sample_groups(
     Group after group; within a group, feature after feature in the order
     picked; a feature on a cylinder or cone is sampled in full rings
     (`sample_rings`), any other face row by row (`sample_face`), each with
-    its group's spacing and offset. Faces in no group get no points. Each
+    its group's spacing and offset, the offset kept from harsh edges only
+    (`HarshEdges`); a face left with fewer than its group's `min_points`
+    is sampled finer, or nearer its edges, until it has them
+    (`least_points`). Faces in no group get no points. Each
     face is placed by its body's matrix, and its normals are checked
     against its body's solid as `sample_scene` does.
 
@@ -768,10 +995,13 @@ def sample_groups(
     """
     from .features import FeatureReader  # features is heavy; only here
     from .material import MaterialClassifier  # it uses this module
+    from .point_groups import MIN_FRACTION, MIN_LENGTH
 
     reader = FeatureReader(scene)
+    harsh = HarshEdges(reader)
     lo, hi = scene.bounds()
     size = float(np.linalg.norm(hi - lo)) or 1.0
+    floor = max(MIN_LENGTH, MIN_FRACTION * size)
     cloud = GroupCloud()
     classifier = MaterialClassifier(scene) if orient and brep_bodies(scene) else None
 
@@ -807,7 +1037,8 @@ def sample_groups(
                     found.append((body, reader.geometry(body, face)))
                 except AlignmentError as exc:
                     cloud.failed[str(exc)] += 1
-            for body, faces, owner in _feature_points(found, group, cloud):
+            runs = _feature_points(found, group, cloud, harsh, floor)
+            for body, faces, owner in runs:
                 matrix = scene.bodies[body].matrix
                 if classifier is not None and classifier.holds(body):
                     _orient(faces, classifier, body, matrix, size, cloud, lambda: None)
@@ -845,22 +1076,50 @@ def _in_order(
 
 
 def _feature_points(
-    found: list[tuple[int, FaceGeometry]], group: PointGroup, cloud: PointCloud
+    found: list[tuple[int, FaceGeometry]],
+    group: PointGroup,
+    cloud: GroupCloud,
+    harsh: HarshEdges,
+    floor: float,
 ) -> list[_Run]:
     """One feature's points per face, in item coordinates, as runs.
 
     A run is `(body, faces, owner)`: a ring feature is one run (its faces
     share a body) whose `owner` gives each ring point's face, so the faces
     can be oriented one by one and the points put back in ring order; any
-    other face is a run of its own, `owner` None.
+    other face is a run of its own, `owner` None. The offset is kept from
+    harsh edges only; each face gets at least the group's `min_points` if
+    it can (`least_points`: a ring feature is made finer as a whole, so
+    its rings stay even).
     """
     if not found:
         return []
+
+    def refined(
+        grid: Callable[[float], _Grid],
+        clear: Callable[[FloatArray, float], FloatArray],
+        faces: int,
+    ) -> _Grid:
+        kept, denser, short = least_points(
+            grid, clear, faces, group.spacing, group.offset, group.min_points, floor
+        )
+        cloud.denser += denser
+        cloud.short += short
+        return kept
+
     if _is_ring(found[0][1]) and all(_is_ring(g) for _, g in found):
         geometries = [g for _, g in found]
         cloud.faces += len(geometries)
+        edges = harsh.of(found[0][0])
+
+        def ring_grid(spacing: float) -> _Grid:
+            return sample_rings(geometries, spacing, 0.0)
+
+        def ring_clear(points: FloatArray, offset: float) -> FloatArray:
+            return _ring_clear(geometries, points, offset, edges)
+
         try:
-            p, n, owner = sample_rings(geometries, group.spacing, group.offset)
+            p, n, owner = refined(ring_grid, ring_clear, len(geometries))
         except (RenderError, ValueError, IndexError) as exc:
             cloud.failed[type(exc).__name__] += len(geometries)
             return []
@@ -874,10 +1133,22 @@ def _feature_points(
     out: list[_Run] = []
     for body, g in found:
         cloud.faces += 1
+        edges = harsh.of(body)
+
+        def face_grid(spacing: float, g: FaceGeometry = g) -> _Grid:
+            p, n = sample_face(g.surface, g.loops, g.same_sense, spacing)
+            return p, n, np.zeros(len(p), dtype=np.int64)
+
+        def face_clear(
+            points: FloatArray,
+            offset: float,
+            g: FaceGeometry = g,
+            edges: Callable[[int], bool] = edges,
+        ) -> FloatArray:
+            return _face_clear(points, g.loops, offset, edges)
+
         try:
-            p, n = sample_face(
-                g.surface, g.loops, g.same_sense, group.spacing, group.offset
-            )
+            p, n, _ = refined(face_grid, face_clear, 1)
         except (RenderError, ValueError, IndexError) as exc:
             cloud.failed[type(exc).__name__] += 1
             continue
@@ -893,8 +1164,13 @@ _MOST_POINTS = 10**18
 
 
 def estimate_group(scene: Scene, group: PointGroup) -> int:
-    """About how many points a group gives (its faces' drawn area / spacing²)."""
-    area = 0.0
+    """About how many points a group gives.
+
+    Per face its drawn area / spacing², or the group's `min_points` if more.
+    """
+    if not group.spacing > 0.0:
+        return _MOST_POINTS
+    about = 0.0
     for body, face in group.faces():
         if not 0 <= body < len(scene.bodies):
             continue
@@ -905,10 +1181,9 @@ def estimate_group(scene: Scene, group: PointGroup) -> int:
         first, count = span
         tri = b.mesh.triangles[first : first + count]
         a, c, d = (b.mesh.positions[tri[:, k]] for k in range(3))
-        area += 0.5 * float(np.linalg.norm(np.cross(c - a, d - a), axis=1).sum())
-    if not group.spacing > 0.0:
-        return _MOST_POINTS
-    about = area / group.spacing / group.spacing  # inf when it overflows
+        area = 0.5 * float(np.linalg.norm(np.cross(c - a, d - a), axis=1).sum())
+        # inf when it overflows
+        about += max(area / group.spacing / group.spacing, group.min_points)
     return (
         round(about) if math.isfinite(about) and about < _MOST_POINTS else _MOST_POINTS
     )

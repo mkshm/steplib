@@ -402,11 +402,12 @@ def test_points_page(tmp_path: Path) -> None:
     assert "Add a group on the Point groups page to export points." in page.lines
     assert page.groups is not None
     page.groups.groups = box_groups(scene).groups
-    page.groups.groups.append(PointGroup("Empty", 2.0))
+    page.groups.groups.append(PointGroup("Empty", 2.0, min_points=5))
     ui = _frame(panel)
     assert "Save .xyz file" in ui.widgets
     text = "\n".join(page.lines)
     assert "1. Box" in text and "2. Empty" in text and "~600 points" in text
+    assert "at least 5 per face" in text
     _frame(panel, "Save .xyz file")
     job = page.job
     assert job is not None
@@ -423,9 +424,12 @@ def test_points_page(tmp_path: Path) -> None:
     job.status, job.cloud = "failed", None
     _frame(panel)
     job.status = "done"
-    job.cloud = GroupCloud(failed=Counter(X=1), skipped=Counter(Y=2), missing=3)
+    job.cloud = GroupCloud(
+        failed=Counter(X=1), skipped=Counter(Y=2), missing=3, denser=2, short=1
+    )
     _frame(panel)
     assert "3 picked faces are no longer in the model" in "\n".join(page.lines)
+    assert "1 faces still have fewer than the minimum points." in page.lines
 
 
 def test_points_page_without_breps() -> None:

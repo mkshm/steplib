@@ -1,6 +1,7 @@
 """Operation > Point groups: the faces the surface point exporter covers.
 
-A group is named and has its own point spacing and edge offset; its faces
+A group is named and has its own point spacing, edge offset and minimum
+points per face (for faces too small for the spacing); its faces
 are picked in the view, a cylinder's or cone's faces together (see
 `point_groups`). Groups are exported in the order listed here (Up/Down),
 features in the order picked. Picking: `Pick faces`, then each click on a
@@ -46,10 +47,10 @@ from .. import widgets as w
 from ..core import Rect, Ui
 from ..theme import RGBA
 from .base import Frame, ViewState
-from .points_page import OFFSET, SPACING, nice, unit_name
+from .points_page import MIN_POINTS, OFFSET, SPACING, nice, unit_name
 
 #: The editor's fields, as error keys.
-_FIELDS = ("Name", "Spacing", "Offset")
+_FIELDS = ("Name", "Spacing", "Offset", "Minimum")
 
 __all__ = ["PointGroupsPage"]
 
@@ -82,7 +83,7 @@ class PointGroupsPage:
         editing: A copy of the group being edited (or the new one).
         waiting: Clicks in the view pick faces.
         errors: What blocks Save, by field (`"Name"`, `"Spacing"`,
-            `"Offset"`).
+            `"Offset"`, `"Minimum"`).
         messages: About the stored file (a bad file, a failed save).
         notes: About the last picks (a face moved from another group).
         lines: The texts of the last frame (for tests).
@@ -119,6 +120,7 @@ class PointGroupsPage:
         self._numbers: dict[str, w.NumberState] = {}
         self.density = w.Slider()
         self.edge = w.Slider()
+        self.least = w.Slider()
         self.scroll = w.ScrollArea()
         lo, hi = scene.bounds()
         self.diagonal = float(np.linalg.norm(hi - lo)) or 1.0
@@ -416,6 +418,26 @@ class PointGroupsPage:
         ):
             group.offset, changed = self._numbers["offset"].value, True
         self._error(ui, "Offset")
+        # Minimum points per face: the slider and the exact value.
+        least = group.min_points
+        moved = self.least.layout(
+            ui,
+            "groups:min-points",
+            "Minimum points per face",
+            f"{least:,}" if least else "off",
+            least / MIN_POINTS,
+        )
+        if moved is not None:
+            value = round(moved * MIN_POINTS)
+            if value != group.min_points:
+                group.min_points, changed = value, True
+        if w.number_field(
+            ui, "groups:min-points-value", self._number("min_points", least)
+        ):
+            typed = self._numbers["min_points"].value
+            group.min_points = round(typed) if abs(typed) < 1e15 else -1
+            changed = True
+        self._error(ui, "Minimum")
         if changed:
             self._check()
             frame.redraw = True

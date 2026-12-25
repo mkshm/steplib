@@ -1,10 +1,11 @@
 """Point groups: the faces the surface point exporter puts points on.
 
-A `PointGroup` is a named set of faces with its own point spacing and edge
-offset. Its faces come in *features*, in the order the user picked them:
-a feature is one face, or every face of one placed body lying on the same
-cylinder or the same cone (a STEP file often splits a cylinder into two
-half faces), which the exporter samples together in full rings.
+A `PointGroup` is a named set of faces with its own point spacing, edge
+offset and least number of points per face (`min_points`). Its faces
+come in *features*, in the order the user picked them: a feature is one
+face, or every face of one placed body lying on the same cylinder or the
+same cone (a STEP file often splits a cylinder into two half faces), which
+the exporter samples together in full rings.
 
 Faces are named by `FaceRef` = `(body index, face instance id)`, as the
 alignments name them. A face belongs to at most one group. The groups of a
@@ -49,11 +50,14 @@ WARN_POINTS = 1_000_000
 #: `MIN_LENGTH` model units.
 MIN_FRACTION = 1e-6
 MIN_LENGTH = 1e-9
+#: The most `PointGroup.min_points` may ask for.
+MAX_MIN_POINTS = 10_000
 
 __all__ = [
     "FORMAT",
     "MAX_FACES",
     "MAX_GROUPS",
+    "MAX_MIN_POINTS",
     "MAX_NAME",
     "SAME_SURFACE",
     "WARN_POINTS",
@@ -77,15 +81,19 @@ class PointGroup:
         name: Unique (case-insensitive), not blank, at most `MAX_NAME`
             characters.
         spacing: Distance between neighbouring points (model units, > 0).
-        offset: Least distance of a point from the feature's edges (model
-            units, >= 0).
+        offset: Least distance of a point from the feature's harsh edges
+            (`points.HarshEdges`; model units, >= 0).
         features: Its features in export order, each its faces in order.
+        min_points: Least number of points on each face (0 to
+            `MAX_MIN_POINTS`, whole): a face the spacing and offset leave
+            with fewer is sampled finer (`points.sample_groups`).
     """
 
     name: str
     spacing: float
     offset: float = 0.0
     features: list[list[FaceRef]] = field(default_factory=list)
+    min_points: int = 0
 
     def faces(self) -> list[FaceRef]:
         """Every face of the group, in export order."""
@@ -99,7 +107,7 @@ def check_group(
     *,
     floors: bool = True,
 ) -> dict[str, str]:
-    """What is wrong with a group, keyed "Name", "Spacing" or "Offset".
+    """What is wrong with a group, keyed "Name", "Spacing", "Offset" or "Minimum".
 
     Args:
         group: The group.
@@ -129,6 +137,15 @@ def check_group(
         errors["Offset"] = "the edge offset must be a finite number, 0 or more"
     elif 0.0 < offset < least:
         errors["Offset"] = f"the edge offset must be 0 or at least {least:.3g}"
+    least_points = group.min_points
+    if (
+        isinstance(least_points, bool)
+        or not isinstance(least_points, int)
+        or not 0 <= least_points <= MAX_MIN_POINTS
+    ):
+        errors["Minimum"] = (
+            f"the minimum points must be a whole number from 0 to {MAX_MIN_POINTS:,}"
+        )
     return errors
 
 
@@ -165,6 +182,7 @@ def save_groups(step_file: Path, groups: Sequence[PointGroup]) -> Path:
                 "name": g.name,
                 "spacing": g.spacing,
                 "offset": g.offset,
+                "min_points": g.min_points,
                 "features": [[[b, f] for b, f in feature] for feature in g.features],
             }
             for g in groups
@@ -207,6 +225,13 @@ def _number(value: object, what: str) -> float:
     return float(value)
 
 
+def _count(value: object, what: str) -> int:
+    """A whole number (older files have none: the caller defaults it to 0)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _Bad(f"{what} is not a whole number")
+    return value
+
+
 def _ref(value: object, what: str) -> FaceRef:
     items = _list(value, what, 2)
     if len(items) != 2 or not all(
@@ -239,6 +264,7 @@ def _group(value: object, n: int) -> PointGroup:
         _number(g.get("spacing"), f"{what}'s spacing"),
         _number(g.get("offset"), f"{what}'s offset"),
         features,
+        _count(g.get("min_points", 0), f"{what}'s minimum points"),
     )
 
 

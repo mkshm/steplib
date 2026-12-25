@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 import step21
 
 from step21_render.features import FeatureReader
@@ -163,3 +164,73 @@ def test_estimate_saturates() -> None:
     scene = model()
     group = PointGroup("Top", 1e-200, 0.0, [[(BOX, plane_face(scene, (0, 0, 1)))]])
     assert estimate_group(scene, group) >= 10**18
+
+
+def test_minimum_points_on_a_face_smaller_than_the_spacing() -> None:
+    scene = model()
+    top = [(BOX, plane_face(scene, (0, 0, 1)))]  # 10 x 10
+    alone = sample_groups(scene, [PointGroup("T", 20.0, 0.0, [top])])
+    assert len(alone.points) == 1  # centred, one spacing being wider than the face
+    cloud = sample_groups(scene, [PointGroup("T", 20.0, 0.0, [top], min_points=9)])
+    assert len(cloud.points) >= 9 and on_box_top(cloud.points).all()
+    assert cloud.denser == 1 and cloud.short == 0 and cloud.empty_faces == 0
+    # The points stay a regular grid, a spacing apart.
+    p = cloud.points[:, :2]
+    gaps = np.linalg.norm(p[:, None] - p[None], axis=2)
+    np.fill_diagonal(gaps, np.inf)
+    assert np.allclose(gaps.min(axis=1), gaps.min())
+
+
+def test_minimum_points_inside_the_offset() -> None:
+    scene = model()
+    top = [(BOX, plane_face(scene, (0, 0, 1)))]
+    # An offset of 6 leaves no room on a 10 x 10 face: it is halved for 4.
+    plain = sample_groups(scene, [PointGroup("T", 1.0, 6.0, [top])])
+    assert len(plain.points) == 0
+    cloud = sample_groups(scene, [PointGroup("T", 1.0, 6.0, [top], min_points=4)])
+    p = cloud.points
+    assert len(p) >= 4 and cloud.denser == 1 and cloud.short == 0
+    clearance = np.minimum.reduce([p[:, 0] - 20, 30 - p[:, 0], p[:, 1], 10 - p[:, 1]])
+    assert float(clearance.min()) >= 3.0 - 1e-9  # the offset halved once
+
+
+def test_minimum_points_met_already_changes_nothing() -> None:
+    scene = model()
+    top = [(BOX, plane_face(scene, (0, 0, 1)))]
+    a = sample_groups(scene, [PointGroup("T", 1.0, 0.0, [top])])
+    b = sample_groups(scene, [PointGroup("T", 1.0, 0.0, [top], min_points=100)])
+    assert np.array_equal(a.points, b.points) and b.denser == 0
+
+
+def test_minimum_points_on_a_ring_feature() -> None:
+    scene = model()
+    feature = cylinder(scene)
+    coarse = sample_groups(scene, [PointGroup("B", 40.0, 0.0, [feature])])
+    cloud = sample_groups(scene, [PointGroup("B", 40.0, 0.0, [feature], min_points=30)])
+    assert len(cloud.points) > len(coarse.points) and on_cylinder(cloud.points).all()
+    assert cloud.short == 0
+    # Each half got its 30, and the rings are still even all the way round.
+    for half in (cloud.points[:, 1] >= 0, cloud.points[:, 1] < 0):
+        assert half.sum() >= 30
+    ring = cloud.points[np.isclose(cloud.points[:, 2], cloud.points[0, 2])]
+    steps = np.mod(np.diff(np.arctan2(ring[:, 1], ring[:, 0])), 2 * math.pi)
+    assert np.allclose(steps, steps[0])
+
+
+def test_minimum_points_gives_up_past_the_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import step21_render.points as points
+
+    monkeypatch.setattr(points, "MAX_CANDIDATES", 10)
+    scene = model()
+    top = [(BOX, plane_face(scene, (0, 0, 1)))]
+    cloud = sample_groups(scene, [PointGroup("T", 20.0, 0.0, [top], min_points=50)])
+    assert cloud.denser == 1 and cloud.short == 1 and len(cloud.points) < 50
+
+
+def test_estimate_counts_the_minimum() -> None:
+    scene = model()
+    top = [(BOX, plane_face(scene, (0, 0, 1)))]
+    assert estimate_group(scene, PointGroup("T", 20.0, 0.0, [top])) == 0
+    assert estimate_group(scene, PointGroup("T", 20.0, 0.0, [top], min_points=9)) == 9
