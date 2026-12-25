@@ -1068,7 +1068,13 @@ def _binary(op: str, a: object, b: object) -> object:
                 ):
                     return a // b if op == "DIV" else a % b
                 case "**" if abs(y) <= 64 and not (x == 0 and y < 0):
-                    return x**y
+                    if isinstance(x, int) and isinstance(y, int):
+                        # INTEGER ** INTEGER is an INTEGER (12.1): not for a
+                        # negative exponent of a base other than 1 or -1.
+                        return int(x**y) if y >= 0 or abs(x) == 1 else NOVALUE
+                    power = x**y
+                    # A negative base to a fractional power has no real value.
+                    return NOVALUE if isinstance(power, complex) else power
                 case "=" | "<>" | "<" | ">" | "<=" | ">=":
                     return _compare(op, x, y)
         except OverflowError:  # a float power beyond the REAL range

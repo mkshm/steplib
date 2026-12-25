@@ -710,6 +710,11 @@ def _run(it: Interpreter, expr: str) -> object:
     [
         # Table 10 and its example: precedence, left association
         ("-10**2", 100),
+        # 12.1: ** on INTEGERs stays INTEGER where it can (1 or -1 as base)
+        ("(-1) ** -1", -1),
+        ("1 ** -5", 1),
+        ("2.0 ** -1", 0.5),
+        ("(-8.0) ** 2", 64.0),
         ("10/20*30", 15.0),
         ("2 + 3 * 4 ** 2", 50),
         ("NOT FALSE AND FALSE", False),
@@ -941,6 +946,11 @@ def test_runtime_values(it: Interpreter, expr: str, expected: object) -> None:
         ("7 DIV -2", "12.1's rule for a negative divisor is doubtful"),
         ("-7 MOD -3", "12.1's rule for a negative divisor is doubtful"),
         ("1 DIV 0", "arithmetic error"),
+        # 12.1: INTEGER ** INTEGER is an INTEGER, which 2 ** -1 cannot be;
+        # a negative base to a fractional power has no real value
+        ("2 ** -1", "two INTEGERs give an INTEGER (12.1)"),
+        ("(-8.0) ** (1.0 / 3.0)", "has no real value"),
+        ("(-2) ** 0.5", "has no real value"),
         # 12.2.1.5: extensible enumerations are not ordered
         ("x1 < x2", "enumeration EXT is extensible and not ordered"),
         # 12.2.5, Table 11 NOTE: ! before any character, not & * $

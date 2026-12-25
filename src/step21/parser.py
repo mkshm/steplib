@@ -35,7 +35,7 @@ from .model import (
     same_instance,
 )
 from .strings import decode_string
-from .tokenizer import Token, TokenStream
+from .tokenizer import Token, TokenStream, strip_controls
 
 __all__ = ["Parser", "parse"]
 
@@ -70,7 +70,7 @@ class Parser:
 
     # -- helpers ---------------------------------------------------------
     def _err(self, message: str, tok: Token | None) -> StepSyntaxError:
-        pos = len(self._text) if tok is None else tok.start
+        pos = len(self._text) if tok is None else self._ts.source(tok.start)
         return StepSyntaxError(message, pos=pos, text=self._text)
 
     def _peek_kind(self) -> str | None:
@@ -281,7 +281,7 @@ class Parser:
         ts = self._ts
         ts.expect("LPAREN")
         records = [self._simple_record()]
-        while self._peek_kind() == "KEYWORD":
+        while self._peek_kind() in ("KEYWORD", "USER_KEYWORD"):
             records.append(self._simple_record())
         ts.expect("RPAREN")
         return records
@@ -354,8 +354,11 @@ class Parser:
         if kind == "REAL":
             return float(tok.value)
         if kind == "STRING":
+            # Line breaks and other control characters in a string literal
+            # are not part of it (5.2, 5.6).
             return decode_string(
-                tok.value[1:-1], print_directives=self._print_directives
+                strip_controls(tok.value[1:-1]),
+                print_directives=self._print_directives,
             )
         if kind == "ENUM":
             return Enumeration(tok.value[1:-1])

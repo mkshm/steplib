@@ -33,7 +33,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, override
+from typing import Final, cast, override
 
 from . import annex_b
 from . import express as ex
@@ -1808,7 +1808,7 @@ class Interpreter:
                 case "/":
                     return float(x) / float(y)
                 case "**":
-                    return x**y
+                    return _power(x, y)
                 case "DIV" | "MOD":
                     return _div_mod(op, x, y)
         except (ZeroDivisionError, OverflowError) as exc:
@@ -2860,6 +2860,23 @@ def _exact(result: float, v: float) -> float:
     the 1.2E-16 a float computes from the float nearest to pi.
     """
     return 0.0 if abs(result) <= 4 * _EPSILON * max(1.0, abs(v)) else result
+
+
+def _power(x: float, y: float) -> float:
+    """`x ** y` (12.1), raising where it has no value of the result's type.
+
+    Two INTEGERs give an INTEGER (12.1), which a negative exponent cannot
+    (`2 ** -1`) unless the base is 1 or -1; a negative base with a
+    fractional exponent has no real value (Python would give a complex one).
+    """
+    if isinstance(x, int) and isinstance(y, int) and y < 0 and abs(x) > 1:
+        raise EvalError(f"{x} ** {y}: two INTEGERs give an INTEGER (12.1)")
+    result: object = x**y
+    if isinstance(result, complex):
+        raise EvalError(f"{x} ** {y} has no real value")
+    if isinstance(x, int) and isinstance(y, int):
+        return int(cast("float", result))  # (-1) ** -1 is the float -1.0
+    return cast("float", result)
 
 
 _EPSILON: Final = 2.0**-52

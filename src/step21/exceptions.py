@@ -14,6 +14,7 @@ class StepSyntaxError(StepError):
     character when they are known, so callers can point a user at the fault.
 
     Attributes:
+        reason: The description of the fault, without its location.
         pos: 0-based character offset of the fault, if known.
         line: 1-based line number of the fault, if known.
         column: 1-based column number of the fault, if known.
@@ -38,6 +39,7 @@ class StepSyntaxError(StepError):
             text: The full source text; with `pos` it lets the line and
                 column be computed.
         """
+        self.reason = message
         self.pos = pos
         self.line = line
         self.column = column

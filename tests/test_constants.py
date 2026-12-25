@@ -250,6 +250,11 @@ def test_constants_in_a_rule() -> None:
         ),
         # the legal counterparts
         ("CONSTANT c : LOGICAL := UNKNOWN; d : INTEGER := 3.0; END_CONSTANT;", []),
+        # 12.1: INTEGER ** INTEGER is an INTEGER, so 2 ** -1 is not folded to
+        # the fraction 0.5 (nor a negative base's fractional power at all)
+        ("CONSTANT c : INTEGER := 2 ** -1; END_CONSTANT;", []),
+        ("CONSTANT c : INTEGER := (-1) ** -3; END_CONSTANT;", []),
+        ("CONSTANT c : REAL := (-8.0) ** (1.0 / 3.0); END_CONSTANT;", []),
         ("ENTITY e; a : BOOLEAN; DERIVE d : LOGICAL := UNKNOWN; END_ENTITY;", []),
         ("FUNCTION g : LOGICAL; RETURN (UNKNOWN); END_FUNCTION;", []),
         ("FUNCTION g : BOOLEAN; RETURN (?); END_FUNCTION;", []),

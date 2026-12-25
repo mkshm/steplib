@@ -177,6 +177,25 @@ for issue in result.errors:
     print(issue)                         # [error] #12: references #99, which is not defined (dangling-ref)
 ```
 
+It checks that every `#n` and `@n` - in the data and in the ANCHOR section -
+names an instance of a data section or a name the REFERENCE section defines
+(`dangling-ref`), that binaries, enumerations and reals are well formed
+(`bad-binary`, `bad-enum`, `bad-real`), and what ISO 10303-21 requires of
+names and sections:
+
+- no instance name of only zeros (`#0`, `@000`), and no integer naming both
+  an entity and a value instance (6.4.4.3/6.4.4.4, `instance-name`);
+- a REFERENCE name associated once, and defined in no data section (10.1,
+  `reference`);
+- anchor names unique (9.1, `anchor`);
+- a typed parameter wraps exactly one parameter (Table 3, `typed-parameter`);
+- with more than one DATA section each has a name `STRING` (unique) and a
+  `LIST` of one schema name from `FILE_SCHEMA`; a single section without
+  them needs a single schema (11.1, `data-section`).
+
+The header section's contents (clause 8) are checked by the renderer's
+Validity page (`step21_render.validity`), not here.
+
 The optional schema layer checks instances against an EXPRESS schema — build one
 in code, or read the official AP242 (or any) EXPRESS long-form schema:
 
@@ -698,6 +717,30 @@ root schema; `-r NAME` chooses one).
   protocol, so `x, y, z = pt[1]` type-checks without `isinstance` narrowing.
 
 ## Notes & limits
+
+- Reading follows ISO 10303-21's text where a writer may break it, and is
+  lenient where it can be without guessing: control characters (line
+  feeds, tabs, form feeds, ...) are ignored wherever they appear, within a
+  token or a string too (5.2, 5.6 NOTE), and a byte order mark before the
+  file is skipped. Small letters in keywords, enumerations, hexadecimal
+  digits and exponents are read although Table 2 has capitals only; a
+  reverse solidus that starts no directive, and a malformed `\X2\` run,
+  are kept as written. `\N\` and `\F\` in a string are decoded to a
+  newline and a form feed by default; clause 13 says they add nothing to a
+  string's contents, which `print_directives=False` gives.
+- 2.12.0: ISO 10303-21 conformance. Control characters are ignored within
+  tokens and strings (a string broken over two lines no longer holds the
+  line break, and a number broken over two lines is one number); form feeds,
+  vertical tabs and other control characters no longer stop the parser; a
+  user-defined keyword may follow the first record of a complex instance.
+  Integrity validation: names the REFERENCE section defines are defined
+  (they were reported `dangling-ref`), `@n` references and anchored names
+  are checked, and new codes `instance-name`, `reference`, `anchor`,
+  `typed-parameter` and `data-section` (none in the NIST corpus or the
+  real-world files). Interpreter and constant folding: `INTEGER ** INTEGER`
+  with a negative exponent (`2 ** -1`) has no INTEGER value and a negative
+  base to a fractional power no real one, so both raise `EvalError` (or are
+  not folded) instead of giving a REAL or a complex number (12.1).
 
 - This reads, writes and validates the exchange structure; it does not build
   CAD geometry. It gives you the faithful, fully-decoded data graph to build

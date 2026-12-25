@@ -2,9 +2,16 @@
 
 Two layers, used together or separately:
 
-- **Integrity** (always available, no schema needed): every `#` reference
-  resolves and values are well formed. This catches the corruption that
-  actually breaks downstream tools.
+- **Integrity** (always available, no schema needed): every `#` and `@`
+  reference resolves - to a data section's instance or to a name the
+  REFERENCE section defines - and values are well formed; plus what ISO
+  10303-21 requires of names and sections: no instance name of only zeros,
+  and none used for an entity and a value (6.4.4.3/6.4.4.4,
+  `instance-name`), a REFERENCE name defined once and in no data section
+  (10.1, `reference`), anchor names unique (9.1, `anchor`), a typed
+  parameter wrapping exactly one parameter (Table 3, `typed-parameter`),
+  and the DATA sections' parameters (11.1, `data-section`). This catches
+  the corruption that actually breaks downstream tools.
 - **Schema** (optional, needs an EXPRESS `Schema`):
   - entities are known and each record has the right number of attributes;
   - `$` appears only for `OPTIONAL` attributes, and `*` exactly where an
@@ -44,11 +51,12 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 from . import annex_b
 from . import express as ex
 from .model import (
+    AnchorItem,
     Binary,
     ConstantRef,
     Derived,
@@ -160,11 +168,81 @@ def _iter_refs(value: object) -> Iterator[EntityRef]:
             yield from _iter_refs(v)
 
 
+def _iter_names(values: Iterable[object]) -> Iterator[EntityRef | ValueRef]:
+    """Yield every `#n` and `@n` anywhere inside `values` (parameters, items)."""
+    for v in values:
+        # Recurse only into the containers: no generator per scalar.
+        if isinstance(v, EntityRef | ValueRef):
+            yield v
+        elif isinstance(v, list):
+            yield from _iter_names(v)
+        elif isinstance(v, TypedParameter):
+            yield from _iter_names(v.parameters)
+
+
 # --- integrity ------------------------------------------------------------
 
 
+def _reference_id(name: str) -> int:
+    """The integer of a REFERENCE section name (`#12`, `@012`)."""
+    return int(name[1:])
+
+
 def _check_integrity(model: StepModel, issues: list[Issue]) -> None:
-    known = model.instances
+    exchange = model.exchange
+    entities = set(model.instances)
+    values: set[int] = set()
+    referenced: dict[tuple[bool, int], str] = {}
+    for r in exchange.references:
+        n = _reference_id(r.name)
+        key = (r.is_value, n)
+        if key in referenced:
+            issues.append(
+                Issue(
+                    ERROR,
+                    "reference",
+                    f"{r.name} is associated twice in the REFERENCE section (10.1)",
+                )
+            )
+        referenced[key] = r.name
+        if r.is_value:
+            values.add(n)
+        elif n in model.instances:
+            issues.append(
+                Issue(
+                    ERROR,
+                    "reference",
+                    f"{r.name} is defined in the REFERENCE section and in a data "
+                    "section (10.1)",
+                    n,
+                )
+            )
+        else:
+            entities.add(n)
+    for n in sorted(entities & values):
+        issues.append(
+            Issue(
+                ERROR,
+                "instance-name",
+                f"#{n} and @{n}: an entity and a value instance name use the "
+                "same integer (6.4.4.3)",
+            )
+        )
+    if 0 in entities or 0 in values:
+        issues.append(
+            Issue(
+                ERROR,
+                "instance-name",
+                "an instance name of only zeros (#0 or @0; 6.4.4.3, 6.4.4.4)",
+                0 if 0 in model.instances else None,
+            )
+        )
+
+    def dangling(ref: EntityRef | ValueRef) -> bool:
+        if isinstance(ref, EntityRef):
+            return ref.id not in entities
+        return ref.id not in values
+
     for inst in model:
         for rec in inst.records:
             _check_value_wf(rec.parameters, inst.id, issues)
@@ -172,11 +250,80 @@ def _check_integrity(model: StepModel, issues: list[Issue]) -> None:
                 Issue(
                     ERROR,
                     "dangling-ref",
-                    f"references #{ref.id}, which is not defined",
+                    f"references {ref!r}, which is not defined",
                     inst.id,
                 )
-                for ref in _iter_refs(rec.parameters)
-                if ref.id not in known
+                for ref in _iter_names(rec.parameters)
+                if dangling(ref)
+            )
+    seen: set[str] = set()
+    for anchor in exchange.anchors:
+        if anchor.name in seen:
+            issues.append(
+                Issue(
+                    ERROR,
+                    "anchor",
+                    f"anchor <{anchor.name}> is defined twice (9.1)",
+                )
+            )
+        seen.add(anchor.name)
+        items: list[AnchorItem] = [anchor.item, *anchor.tags.values()]
+        issues.extend(
+            Issue(
+                ERROR,
+                "dangling-ref",
+                f"anchor <{anchor.name}> references {ref!r}, which is not defined",
+            )
+            for ref in _iter_names(items)
+            if dangling(ref)
+        )
+    _check_data_sections(model, issues)
+
+
+def _check_data_sections(model: StepModel, issues: list[Issue]) -> None:
+    """The DATA sections' parameter lists (ISO 10303-21 11.1)."""
+    sections = model.exchange.data_sections
+    schemas = {s.split("{")[0].strip().upper() for s in model.schemas}
+
+    def bad(message: str) -> None:
+        issues.append(Issue(ERROR, "data-section", message))
+
+    names: set[str] = set()
+    for k, section in enumerate(sections, 1):
+        params = section.parameters
+        if not params:
+            if len(sections) > 1:
+                bad(
+                    f"data section {k} has no parameters: with more than one "
+                    "data section each names itself and its schema (11.1)"
+                )
+            elif len(model.schemas) > 1:
+                bad(
+                    "the only data section names no schema, but FILE_SCHEMA "
+                    "lists more than one (11.1)"
+                )
+            continue
+        name, governing = [*params, None, None][:2]
+        form = (
+            len(params) == 2
+            and isinstance(name, str)
+            and isinstance(governing, list)
+            and len(governing) == 1
+            and isinstance(governing[0], str)
+        )
+        if not form:
+            bad(
+                f"data section {k}: its parameters shall be a name STRING and "
+                "a LIST of one schema name STRING (11.1)"
+            )
+            continue
+        if name in names:
+            bad(f"data section name {name!r} is used twice (11.1)")
+        names.add(cast(str, name))
+        schema = cast(list[str], governing)[0]
+        if schemas and schema.split("{")[0].strip().upper() not in schemas:
+            bad(
+                f"data section {name!r}: schema {schema!r} is not in FILE_SCHEMA (11.1)"
             )
 
 
@@ -200,6 +347,16 @@ def _check_value_wf(
         elif isinstance(v, list):
             _check_value_wf(v, inst_id, issues)
         elif isinstance(v, TypedParameter):
+            if len(v.parameters) != 1:
+                issues.append(
+                    Issue(
+                        ERROR,
+                        "typed-parameter",
+                        f"typed parameter {v.keyword} has {len(v.parameters)} "
+                        "parameters, not one (Table 3)",
+                        inst_id,
+                    )
+                )
             _check_value_wf(v.parameters, inst_id, issues)
 
 
