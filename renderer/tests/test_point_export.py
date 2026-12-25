@@ -234,3 +234,41 @@ def test_estimate_counts_the_minimum() -> None:
     top = [(BOX, plane_face(scene, (0, 0, 1)))]
     assert estimate_group(scene, PointGroup("T", 20.0, 0.0, [top])) == 0
     assert estimate_group(scene, PointGroup("T", 20.0, 0.0, [top], min_points=9)) == 9
+
+
+def test_grids_are_refused_before_they_are_built() -> None:
+    from step21_render.points import TooManyPoints, sample_face, sample_rings
+
+    scene = model()
+    reader = FeatureReader(scene)
+    g = reader.geometry(BOX, plane_face(scene, (0, 0, 1)))  # 10 x 10
+    assert len(sample_face(g.surface, g.loops, g.same_sense, 1.0, most=100)[0]) == 100
+    with pytest.raises(TooManyPoints):
+        sample_face(g.surface, g.loops, g.same_sense, 1.0, most=99)
+    with pytest.raises(TooManyPoints):  # refused on the rows' estimate alone
+        sample_face(g.surface, g.loops, g.same_sense, 1e-6, most=1000)
+    rings = [reader.geometry(b, f) for b, f in cylinder(scene)]
+    with pytest.raises(TooManyPoints):
+        sample_rings(rings, 1.0, 0.0, most=10)
+    with pytest.raises(TooManyPoints):  # too many rows
+        sample_rings(rings, 1e-3, 0.0, most=1000)
+
+
+def test_the_ring_cap_counts_the_whole_ring(monkeypatch: pytest.MonkeyPatch) -> None:
+    import step21_render.points as points
+
+    built: list[int] = []
+    real = points.sample_rings
+
+    def counting(*args: object, **kwargs: object) -> object:
+        out = real(*args, **kwargs)  # type: ignore[arg-type]
+        built.append(len(out[0]))
+        return out
+
+    monkeypatch.setattr(points, "MAX_CANDIDATES", 200)
+    monkeypatch.setattr(points, "sample_rings", counting)
+    scene = model()
+    cloud = sample_groups(
+        scene, [PointGroup("B", 40.0, 0.0, [cylinder(scene)], min_points=500)]
+    )
+    assert cloud.short == 2 and built and max(built[1:], default=0) <= 200

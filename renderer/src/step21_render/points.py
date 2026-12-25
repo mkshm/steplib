@@ -130,7 +130,19 @@ def _spaced(length: float, spacing: float) -> FloatArray:
     return spots
 
 
-def _rows(surface: Surface, box: tuple[float, ...], spacing: float) -> FloatArray:
+class TooManyPoints(RenderError):
+    """A grid would have more points than allowed (raised before building it)."""
+
+
+def _within(count: float, most: int | None) -> None:
+    """Raise `TooManyPoints` if `count` points would pass `most` (None: no limit)."""
+    if most is not None and not count <= most:
+        raise TooManyPoints(f"more than {most:,} points")
+
+
+def _rows(
+    surface: Surface, box: tuple[float, ...], spacing: float, most: int | None = None
+) -> FloatArray:
     """`v` of the rows: `spacing` apart along the longest measured column."""
     u0, u1, v0, v1 = box
     us = np.linspace(u0, u1, _COLUMNS)
@@ -141,19 +153,38 @@ def _rows(surface: Surface, box: tuple[float, ...], spacing: float) -> FloatArra
     longest = arcs[int(np.argmax(arcs[:, -1]))]
     if longest[-1] <= 0.0:
         return np.array([0.5 * (v0 + v1)])
+    rows = float(longest[-1]) / spacing
+    _within(rows, most)
+    if most is not None:  # about rows x points per row, before measuring rows
+        across = _arc(xyz.transpose(1, 0, 2))[:, -1]  # chords along u
+        _within(rows * max(1.0, float(across.max()) / spacing), most)
     return np.interp(_spaced(float(longest[-1]), spacing), longest, vs)
 
 
 def _row_points(
-    surface: Surface, box: tuple[float, ...], rows: FloatArray, spacing: float
+    surface: Surface,
+    box: tuple[float, ...],
+    rows: FloatArray,
+    spacing: float,
+    most: int | None = None,
 ) -> FloatArray:
-    """`(u, v)` of the points of every row, `spacing` apart along it."""
+    """`(u, v)` of the points of every row, `spacing` apart along it.
+
+    The rows are measured first: `TooManyPoints` if all of them would hold
+    more than `most` points, before any is built.
+    """
     u0, u1 = box[0], box[1]
     us = np.linspace(u0, u1, _FINE)
+
+    def arc_of(v: float) -> FloatArray:
+        return _arc(surface.evaluate(us, np.full(_FINE, v)))
+
+    if most is not None:  # lengths only: the arcs are measured again below
+        lengths = [float(arc_of(v)[-1]) for v in rows]
+        _within(sum(max(1.0, length / spacing) for length in lengths), most)
     out = []
     for v in rows:
-        xyz = surface.evaluate(us, np.full(_FINE, v))
-        arc = _arc(xyz)
+        arc = arc_of(v)
         if arc[-1] <= 0.0:
             spots = np.array([0.5 * (u0 + u1)])
         else:
@@ -292,6 +323,7 @@ def sample_face(
     spacing: float,
     offset: float = 0.0,
     harsh: EdgeFilter = None,
+    most: int | None = None,
 ) -> tuple[FloatArray, FloatArray]:
     """Points and unit normals on one face (see the module).
 
@@ -303,11 +335,14 @@ def sample_face(
         spacing: Distance between neighbouring points.
         offset: Least distance from the face's edges.
         harsh: Which edges keep the offset, by edge id (None: all).
+        most: Most grid points to build, inside the face or not (None: no
+            limit).
 
     Returns:
         `(points, normals)`, each (n, 3).
 
     Raises:
+        TooManyPoints: If the grid would pass `most` (nothing is built).
         RenderError: If the bounds cannot be arranged in parameter space or
             the surface is unbounded.
     """
@@ -328,7 +363,7 @@ def sample_face(
             raise RenderError("an unbounded surface needs a boundary")
         u0, u1, v0, v1 = box
         rings = [np.array([[u0, v0], [u1, v0], [u1, v1], [u0, v1]])]
-    uv = _row_points(surface, box, _rows(surface, box, spacing), spacing)
+    uv = _row_points(surface, box, _rows(surface, box, spacing, most), spacing, most)
     uv = uv[inside(uv, rings)]
     points = surface.evaluate(uv[:, 0], uv[:, 1]) if len(uv) else np.empty((0, 3))
     normals = surface.normals(uv[:, 0], uv[:, 1]) if len(uv) else np.empty((0, 3))
@@ -397,6 +432,7 @@ def sample_rings(
     spacing: float,
     offset: float,
     harsh: EdgeFilter = None,
+    most: int | None = None,
 ) -> tuple[FloatArray, FloatArray, IntArray]:
     """Points on the faces of one cylinder or cone, in full rings.
 
@@ -417,12 +453,15 @@ def sample_rings(
         spacing: Distance between neighbouring points.
         offset: Least distance from the feature's outer edges.
         harsh: Which outer edges keep the offset, by edge id (None: all).
+        most: Most ring points to build, on the faces or not (None: no
+            limit).
 
     Returns:
         `(points, normals, owner)` in item coordinates: unit normals out of
         the faces, and the index into `faces` of each point's face.
 
     Raises:
+        TooManyPoints: If the rings would pass `most` (nothing is built).
         RenderError: If a face is not on a cylinder or cone, or none has
             usable bounds.
     """
@@ -482,16 +521,20 @@ def sample_rings(
         start = float(angles_of(seams[0])[0])  # a full face: from its seam
     else:
         start = _largest_gap_end(angles_of(outline[0]))[1]
-    # The rings.
+    # The rings, counted before any is built.
+    _within((h1 - h0) / slope / spacing, most)
     rows = (
         h0 + _spaced((h1 - h0) / slope, spacing) * slope if h1 > h0 else np.array([h0])
     )
     radii = _ring_radius(common, rows)
+    counts = [
+        max(1, round(2 * math.pi * float(r) / spacing)) if r > 0.0 else 0 for r in radii
+    ]
+    _within(sum(counts), most)
     chunks = []
-    for h, r in zip(rows, radii, strict=True):
-        if not r > 0.0:
+    for h, count in zip(rows, counts, strict=True):
+        if not count:
             continue
-        count = max(1, round(2 * math.pi * float(r) / spacing))
         steps = np.arange(count, dtype=np.float64) + 0.5
         chunks.append(ring(start + steps * (2 * math.pi / count), float(h)))
     points = np.concatenate(chunks) if chunks else np.empty((0, 3))
@@ -899,13 +942,15 @@ class GroupCloud(PointCloud):
 MAX_CANDIDATES = 2_000_000
 #: Each finer round divides the spacing by this.
 _FINER = math.sqrt(2.0)
+#: Most rounds `least_points` makes for one face or ring feature.
+_ROUNDS = 64
 
 #: A grid of one face or one ring feature: points, normals, face of each.
 type _Grid = tuple[FloatArray, FloatArray, IntArray]
 
 
 def least_points(
-    grid: Callable[[float], _Grid],
+    grid: Callable[[float, int | None], _Grid],
     clear: Callable[[FloatArray, float], FloatArray],
     faces: int,
     spacing: float,
@@ -915,14 +960,17 @@ def least_points(
 ) -> tuple[_Grid, int, int]:
     """Sample until each face has at least `least` points (if it can).
 
-    `grid(spacing)` gives the points inside the faces, `clear(points,
-    offset)` those far enough from their edges. While a face has fewer than
-    `least` clear points: if some such face has fewer than `least` points
-    at all, it is smaller than the spacing, so the spacing is divided by
-    √2 (not below `floor`, nor past `MAX_CANDIDATES` points); otherwise the
-    offset removes them (a face narrower than twice the offset), so the
-    offset is halved (below `floor`: 0). The points stay a regular grid at
-    the final spacing, so a face may get more than `least`.
+    `grid(spacing, most)` gives the points inside the faces, raising
+    `TooManyPoints` before it builds a grid of more than `most` points
+    (inside the faces or not); `clear(points, offset)` gives those far
+    enough from their edges. While a face has fewer than `least` clear
+    points, for at most `_ROUNDS` rounds: if some such face has fewer than
+    `least` points at all, it is smaller than the spacing, so the spacing
+    is divided by √2 (not below `floor`; a finer grid past
+    `MAX_CANDIDATES` points ends it); otherwise the offset removes them (a
+    face narrower than twice the offset), so the offset is halved (below
+    `floor`: 0). The group's own spacing is not limited. The points stay a
+    regular grid at the final spacing, so a face may get more than `least`.
 
     Args:
         grid: The points at a spacing.
@@ -936,23 +984,28 @@ def least_points(
     Returns:
         `(grid kept, faces made denser, faces still short)`.
     """
-    points, normals, owner = grid(spacing)
+    points, normals, owner = grid(spacing, None)
     first: int | None = None
+    rounds = 0
     while True:
         keep = clear(points, offset)
         kept = np.bincount(owner[keep], minlength=faces)
         short = kept < least
         if first is None:
             first = int(short.sum())
-        if not short.any():
+        if not short.any() or rounds >= _ROUNDS:
             break
+        rounds += 1
         room = np.bincount(owner, minlength=faces)
         if (room[short] < least).any():
             finer = max(floor, spacing / _FINER)
-            if not finer < spacing or len(points) * 2 > MAX_CANDIDATES:
+            if not finer < spacing:
+                break
+            try:
+                points, normals, owner = grid(finer, MAX_CANDIDATES)
+            except TooManyPoints:
                 break
             spacing = finer
-            points, normals, owner = grid(spacing)
         elif offset > 0.0:
             offset = offset / 2 if offset / 2 >= floor else 0.0
         else:  # pragma: no cover - no offset keeps every point (room == kept)
@@ -1096,7 +1149,7 @@ def _feature_points(
         return []
 
     def refined(
-        grid: Callable[[float], _Grid],
+        grid: Callable[[float, int | None], _Grid],
         clear: Callable[[FloatArray, float], FloatArray],
         faces: int,
     ) -> _Grid:
@@ -1112,8 +1165,8 @@ def _feature_points(
         cloud.faces += len(geometries)
         edges = harsh.of(found[0][0])
 
-        def ring_grid(spacing: float) -> _Grid:
-            return sample_rings(geometries, spacing, 0.0)
+        def ring_grid(spacing: float, most: int | None) -> _Grid:
+            return sample_rings(geometries, spacing, 0.0, most=most)
 
         def ring_clear(points: FloatArray, offset: float) -> FloatArray:
             return _ring_clear(geometries, points, offset, edges)
@@ -1135,8 +1188,8 @@ def _feature_points(
         cloud.faces += 1
         edges = harsh.of(body)
 
-        def face_grid(spacing: float, g: FaceGeometry = g) -> _Grid:
-            p, n = sample_face(g.surface, g.loops, g.same_sense, spacing)
+        def face_grid(spacing: float, most: int | None, g: FaceGeometry = g) -> _Grid:
+            p, n = sample_face(g.surface, g.loops, g.same_sense, spacing, most=most)
             return p, n, np.zeros(len(p), dtype=np.int64)
 
         def face_clear(
