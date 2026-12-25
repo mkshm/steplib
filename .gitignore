@@ -30,8 +30,9 @@ coverage.xml
 # Node (package.json only pulls in uv)
 node_modules/
 
-# Claude Code: personal settings and plan scratch workspaces
-.claude/settings.local.json
+# Agent folders (Claude Code and others) and plan scratch workspaces
+.agents/
+.claude/
 .superpowers/
 
 # Point exports and screenshots written next to STEP files under tests/
