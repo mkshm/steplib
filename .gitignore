@@ -32,7 +32,6 @@ node_modules/
 
 # Agent folders (Claude Code and others) and plan scratch workspaces
 .agents/
-.claude/
 .superpowers/
 
 # Point exports and screenshots written next to STEP files under tests/
