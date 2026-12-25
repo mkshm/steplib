@@ -33,6 +33,11 @@ node_modules/
 # Agent folders (Claude Code and others) and plan scratch workspaces
 .agents/
 .superpowers/
+# .claude: only the python-pro agent definition is tracked
+.claude/*
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/python-pro.md
 
 # Point exports and screenshots written next to STEP files under tests/
 tests/data/**/*-points*.xyz
