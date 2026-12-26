@@ -365,6 +365,25 @@ def _plain(v: object) -> object:
     return v
 
 
+def _entity_of(v: object) -> Entity | None:
+    """The entity instance `v` is (through `Typed` wrappers), else None."""
+    p = _plain(v)
+    return p if isinstance(p, Entity) else None
+
+
+def _holds(items: list[object], e: Entity | None) -> bool:
+    """Some element of `items` is `e`, an instance or `?`, through `Typed`.
+
+    `instance_eq` of an entity is identity, so this is exact; `in` scans in
+    C (no element's `==` is TRUE against an entity or None but itself), and
+    only an aggregate holding `Typed` values (which may wrap either) is
+    walked.
+    """
+    return e in items or (
+        Typed in map(type, items) and any(_plain(y) is e for y in items)
+    )
+
+
 def _is_num(v: object) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool)
 
@@ -1496,6 +1515,12 @@ class Interpreter:
         plain = _plain(item)
         if isinstance(agg, NameSet) and isinstance(plain, str):
             return agg.key(plain) in agg.key_set()
+        if isinstance(plain, Entity):
+            # Against an instance, `instance_eq` is TRUE for the instance
+            # itself, UNKNOWN for `?` and FALSE for anything else.
+            if _holds(agg.items, plain):
+                return True
+            return UNKNOWN if _holds(agg.items, None) else False
         result: Logical = False
         for x in agg.items:
             r = self.instance_eq(item, x)
@@ -1506,6 +1531,17 @@ class Interpreter:
         return result
 
     # -- aggregate operators ------------------------------------------------
+    #
+    # `+`, `-`, `*` and SET coercion pair elements that are instance equal
+    # (`instance_eq(x, y) is True`). For an entity instance that is identity,
+    # and an instance is never instance equal to anything else, so instances
+    # are matched through an index of `id`s and only the other elements are
+    # compared pairwise, among themselves and in the same order as before:
+    # the pairs left out are all FALSE without raising, so every result and
+    # every error is what comparing all pairs gives (`tests/test_set_logic.py`
+    # checks this against the pairwise algorithm). This makes the usual sets
+    # of instances linear instead of quadratic.
+
     def _same(self, a: object, b: object, keyed: NameSet | None) -> bool:
         if keyed is not None:
             pa, pb = _plain(a), _plain(b)
@@ -1513,48 +1549,138 @@ class Interpreter:
                 return keyed.key(pa) == keyed.key(pb)
         return self.instance_eq(a, b) is True
 
+    def _set_union(
+        self, items: Sequence[object], right: Sequence[object], keyed: NameSet | None
+    ) -> list[object]:
+        """`items` and then each element of `right` that none so far equals."""
+        out = list(items)
+        if len(right) <= _SCAN_UNION:
+            # A few elements (`s + x`): a scan each, in C for an instance.
+            for x in right:
+                e = _entity_of(x)
+                if e is not None:
+                    if not _holds(out, e):
+                        out.append(x)
+                elif not any(self._same(x, y, keyed) for y in out):
+                    out.append(x)
+            return out
+        ids: set[int] = set()
+        others: list[object] = []
+        for y in out:
+            e = _entity_of(y)
+            if e is None:
+                others.append(y)
+            else:
+                ids.add(id(e))
+        for x in right:
+            e = _entity_of(x)
+            if e is not None:
+                if id(e) in ids:
+                    continue
+                ids.add(id(e))
+            elif any(self._same(x, y, keyed) for y in others):
+                continue
+            else:
+                others.append(x)
+            out.append(x)
+        return out
+
+    def _difference(
+        self,
+        items: Sequence[object],
+        right: Sequence[object],
+        bag: bool,
+        keyed: NameSet | None,
+    ) -> list[object]:
+        """`items` without the elements of `right` (one occurrence each, BAG)."""
+        drop_all: set[int] = set()
+        drop_one: dict[int, int] = {}
+        rest: list[object] = []
+        for x in right:
+            e = _entity_of(x)
+            if e is None:
+                rest.append(x)
+            elif bag:
+                drop_one[id(e)] = drop_one.get(id(e), 0) + 1
+            else:
+                drop_all.add(id(e))
+        others = [(i, y) for i, y in enumerate(items) if _entity_of(y) is None]
+        for x in rest:
+            for k, (_, y) in enumerate(others):
+                if self._same(x, y, keyed):
+                    del others[k]
+                    if not bag:
+                        others = [
+                            (i, z) for i, z in others if not self._same(x, z, keyed)
+                        ]
+                    break
+        kept = {i for i, _ in others}
+        out: list[object] = []
+        for i, y in enumerate(items):
+            e = _entity_of(y)
+            if e is None:
+                if i in kept:
+                    out.append(y)
+            elif id(e) in drop_all:
+                continue
+            elif drop_one.get(id(e), 0):
+                drop_one[id(e)] -= 1  # the first occurrences go
+            else:
+                out.append(y)
+        return out
+
+    def _intersection(
+        self, items: Sequence[object], pool: Sequence[object], keyed: NameSet | None
+    ) -> list[object]:
+        """Each element of `items` that takes an equal one left in `pool`."""
+        counts: dict[int, int] = {}
+        others: list[object] = []
+        for y in pool:
+            e = _entity_of(y)
+            if e is None:
+                others.append(y)
+            else:
+                counts[id(e)] = counts.get(id(e), 0) + 1
+        kept: list[object] = []
+        for x in items:
+            e = _entity_of(x)
+            if e is not None:
+                if counts.get(id(e), 0):
+                    counts[id(e)] -= 1
+                    kept.append(x)
+                continue
+            for k, y in enumerate(others):
+                if self._same(x, y, keyed):
+                    kept.append(x)
+                    del others[k]
+                    break
+        return kept
+
     def _agg_op(self, op: str, a: object, b: object) -> object:
         pa, pb = _plain(a), _plain(b)
         keyed = next((x for x in (pa, pb) if isinstance(x, NameSet)), None)
         if isinstance(pa, Agg):
             left = pa
             right = pb.items if isinstance(pb, Agg) else [b]
-            items = list(left.items)
             if op == "+":
-                for x in right:
-                    if left.kind == "SET" and any(
-                        self._same(x, y, keyed) for y in items
-                    ):
-                        continue
-                    items.append(x)
+                if left.kind == "SET":
+                    items = self._set_union(left.items, right, keyed)
+                else:
+                    items = [*left.items, *right]
             elif op == "-":
-                for x in right:
-                    for i, y in enumerate(items):
-                        if self._same(x, y, keyed):
-                            del items[i]
-                            if left.kind != "BAG":
-                                items = [
-                                    z for z in items if not self._same(x, z, keyed)
-                                ]
-                            break
+                items = self._difference(left.items, right, left.kind == "BAG", keyed)
             else:  # '*' intersection
                 if not isinstance(pb, Agg):
                     raise EvalError("'*' needs two aggregates")
-                pool = list(pb.items)
-                kept: list[object] = []
-                for x in items:
-                    for i, y in enumerate(pool):
-                        if self._same(x, y, keyed):
-                            kept.append(x)
-                            del pool[i]
-                            break
-                items = kept
+                items = self._intersection(left.items, pb.items, keyed)
             result = Agg(items, left.kind, left.low)
             if keyed is not None:
                 return NameSet(items, left.kind, left.low, segments=keyed.segments)
             return result
         if isinstance(pb, Agg) and op == "+":  # element + aggregate
-            if pb.kind == "SET" and any(self._same(a, y, keyed) for y in pb.items):
+            if pb.kind == "SET" and len(self._set_union(pb.items, [a], keyed)) == len(
+                pb.items
+            ):
                 return pb.copy()  # element + SET is a SET: no duplicate
             return Agg([a, *pb.items], pb.kind, pb.low)
         raise EvalError(f"operator {op} on {_kind(a)} and {_kind(b)}")
@@ -2229,11 +2355,7 @@ class Interpreter:
         kind = node.kind
         items = value.items
         if kind == "SET" and value.kind != "SET":
-            unique: list[object] = []
-            for x in items:
-                if not any(self.instance_eq(x, y) is True for y in unique):
-                    unique.append(x)
-            items = unique
+            items = self._set_union((), items, None)  # duplicates dropped
         declared_lo = self._const_int(node.low, env)
         declared_hi = self._const_int(node.high, env)
         low = value.low
@@ -2878,6 +3000,9 @@ def _power(x: float, y: float) -> float:
         return int(cast("float", result))  # (-1) ** -1 is the float -1.0
     return cast("float", result)
 
+
+#: Up to this many elements a SET union scans for each instead of indexing.
+_SCAN_UNION: Final = 4
 
 _EPSILON: Final = 2.0**-52
 

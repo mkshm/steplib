@@ -728,6 +728,19 @@ root schema; `-r NAME` chooses one).
   are kept as written. `\N\` and `\F\` in a string are decoded to a
   newline and a form feed by default; clause 13 says they add nothing to a
   string's contents, which `print_directives=False` gives.
+- 2.12.1: scanning strings is linear: a string such as `'` followed by
+  `\S\` repeated 44 times and no closing quote took over a minute
+  (backtracking was exponential; a few hundred bytes could hang any reader
+  of untrusted files), and a comment can no longer stretch past a bad
+  character to a later `*/`. Four of the string token's alternatives
+  (`\X4\`, `\X\HH`, `\N\`/`\F\`, `\\`) were hidden by a comment in the
+  pattern; with them, `\\` before `S\` is an escaped backslash, as clause
+  6.4.3 reads it, so `'\\S\'` ends at its quote instead of running on.
+  Loading is about 13% faster (one match per token). The interpreter's
+  `+`, `-`, `*`, `IN` and SET coercion match entity instances by identity
+  instead of comparing every pair: the same results, linear instead of
+  quadratic on sets of instances (4,000 instances: a union 0.67 s -> under
+  0.01 s), though the NIST files' rules gain only a few per cent.
 - 2.12.0: ISO 10303-21 conformance. Control characters are ignored within
   tokens and strings (a string broken over two lines no longer holds the
   line break, and a number broken over two lines is one number); form feeds,

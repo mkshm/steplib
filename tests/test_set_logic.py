@@ -22,7 +22,19 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from step21 import Schema
-from step21.interpreter import UNKNOWN, Agg, Interpreter, ModelEntity, NameSet
+from step21 import express as ex
+from step21.interpreter import (
+    UNKNOWN,
+    Agg,
+    EnumValue,
+    EvalError,
+    Interpreter,
+    Logical,
+    ModelEntity,
+    NameSet,
+    NewEntity,
+    Typed,
+)
 
 from support import model_of
 
@@ -569,3 +581,181 @@ def test_large_sets(it: Interpreter) -> None:
     assert it.evaluate("SIZEOF(A + B)", variables=env) == 400
     assert it.evaluate("SIZEOF(U - (A + B))", variables=env) == 200
     assert it.evaluate("U - (A + B) = (U - A) * (U - B)", variables=env) is True
+
+
+# --------------------------------------------------------------------------
+# Indexed aggregate operators against the pairwise algorithm they replace
+# --------------------------------------------------------------------------
+def _pairwise(it: Interpreter, op: str, a: object, b: object) -> object:
+    """`+ - *` and SET coercion as they were: every pair compared (2.12.0)."""
+    pa = a.value if isinstance(a, Typed) else a
+    pb = b.value if isinstance(b, Typed) else b
+    keyed = next((x for x in (pa, pb) if isinstance(x, NameSet)), None)
+    if isinstance(pa, Agg):
+        right = pb.items if isinstance(pb, Agg) else [b]
+        items = list(pa.items)
+        if op == "+":
+            for x in right:
+                if pa.kind == "SET" and any(it._same(x, y, keyed) for y in items):
+                    continue
+                items.append(x)
+        elif op == "-":
+            for x in right:
+                for i, y in enumerate(items):
+                    if it._same(x, y, keyed):
+                        del items[i]
+                        if pa.kind != "BAG":
+                            items = [z for z in items if not it._same(x, z, keyed)]
+                        break
+        elif op == "*":
+            assert isinstance(pb, Agg)
+            pool = list(pb.items)
+            kept: list[object] = []
+            for x in items:
+                for i, y in enumerate(pool):
+                    if it._same(x, y, keyed):
+                        kept.append(x)
+                        del pool[i]
+                        break
+            items = kept
+        elif pa.kind != "SET" and not isinstance(pa, NameSet):
+            # "SET": coercion of a BAG or LIST (a NameSet is kept as it is)
+            unique: list[object] = []
+            for x in items:
+                if not any(it.instance_eq(x, y) is True for y in unique):
+                    unique.append(x)
+            items = unique
+        return items
+    assert isinstance(pb, Agg) and op == "+"
+    if pb.kind == "SET" and any(it._same(a, y, keyed) for y in pb.items):
+        return list(pb.items)
+    return [a, *pb.items]
+
+
+#: `SET OF GENERIC`: coercion to it only drops duplicates.
+_ANY_SET = ex.AggregationType("SET", None, None, False, False, ex.GenericType(False))
+
+
+def _elements(it: Interpreter) -> list[object]:
+    """Values of every kind an aggregate holds, instances in several guises."""
+    e1, e4 = it.entity(1), it.entity(4)  # equal values, distinct instances
+    new = NewEntity({"P": [1]}, frozenset({"P"}))
+    return [
+        e1,
+        e4,
+        it.entity(5),
+        new,
+        Typed("WRAP", e1),  # malformed data can wrap an instance
+        1,
+        1.0,
+        2,
+        "a",
+        "S.P",
+        "P",
+        None,
+        True,
+        UNKNOWN,
+        EnumValue("RED", "COLOUR"),
+        Agg([1, 2], "SET"),
+        Agg([2, 1], "SET"),
+        Agg([e1], "LIST"),
+        Agg([e4], "LIST"),
+    ]
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    st.lists(st.integers(0, 18), max_size=12),
+    st.lists(st.integers(0, 18), max_size=12),
+    st.sampled_from(["SET", "BAG", "LIST"]),
+    st.sampled_from(["SET", "BAG", "LIST"]),
+    st.sampled_from(["+", "-", "*", "element +", "SET"]),
+    st.booleans(),
+)
+def test_indexed_operators_equal_the_pairwise_ones(
+    it: Interpreter,
+    left: list[int],
+    right: list[int],
+    left_kind: str,
+    right_kind: str,
+    op: str,
+    names: bool,
+) -> None:
+    """Same elements (the same objects, in the same order) and same errors."""
+    pool = _elements(it)
+    cls = NameSet if names else Agg
+    a: object = cls([pool[i] for i in left], left_kind)
+    b: object = cls([pool[i] for i in right], right_kind)
+    if op == "element +":
+        a, b, op = pool[right[0] if right else 0], b, "+"
+    expected: object
+    try:
+        expected = _pairwise(it, op, a, b)
+    except EvalError as exc:
+        expected = str(exc)
+    got: object
+    try:
+        if op == "SET":
+            got = _agg(it.coerce(a, _ANY_SET)).items
+        else:
+            got = _agg(it._agg_op(op, a, b)).items
+    except EvalError as exc:
+        got = str(exc)
+    if isinstance(expected, list) and isinstance(got, list):
+        assert [id(x) for x in got] == [id(x) for x in expected], (got, expected)
+    else:
+        assert got == expected
+
+
+def test_indexed_membership(it: Interpreter) -> None:
+    """IN: an instance found by identity is TRUE, else UNKNOWN beside `?`."""
+    e1, e4 = it.entity(1), it.entity(4)
+    assert it.member(e1, Agg([2, e4, Typed("WRAP", e1)], "SET")) is True
+    assert it.member(e1, Agg([None, e4], "SET")) is UNKNOWN
+    assert it.member(e1, Agg([e4, Typed("WRAP", None)], "SET")) is UNKNOWN
+    assert it.member(e1, Agg([2, e4], "SET")) is False
+    assert it.member(e1, Agg([e4, e1], "BAG")) is True
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.integers(0, 18), st.lists(st.integers(0, 19), max_size=10))
+def test_indexed_membership_equals_the_pairwise_one(
+    it: Interpreter, item: int, members: list[int]
+) -> None:
+    pool = [*_elements(it), Typed("WRAP", None)]
+    x, agg = pool[item], Agg([pool[i] for i in members], "BAG")
+    expected: object = False
+    for y in agg.items:  # IN as it was: the first TRUE, else any UNKNOWN
+        r = it.instance_eq(x, y)
+        if r is True:
+            expected = True
+            break
+        if r is UNKNOWN:
+            expected = UNKNOWN
+    if x is None:
+        expected = UNKNOWN
+    assert it.member(x, agg) is expected
+
+
+def test_sets_of_instances_are_linear(it: Interpreter) -> None:
+    """Union, difference and intersection of instance sets compare no pairs."""
+    calls = 0
+    original = it.instance_eq
+
+    def counting(x: object, y: object) -> Logical:
+        nonlocal calls
+        calls += 1
+        return original(x, y)
+
+    entities: list[object] = [it.entity(i) for i in range(1, 7)]
+    a, b = Agg(entities[:4] * 50, "BAG"), Agg(entities[2:], "SET")
+    it.instance_eq = counting  # type: ignore[method-assign, assignment]
+    try:
+        union = _agg(it._agg_op("+", Agg(entities[:4], "SET"), b))
+        diff = _agg(it._agg_op("-", a, b))
+        both = _agg(it._agg_op("*", a, b))
+    finally:
+        del it.instance_eq
+    assert calls == 0
+    assert [_key(x) for x in union.items] == [("#", i) for i in range(1, 7)]
+    assert len(diff.items) == 198 and len(both.items) == 2

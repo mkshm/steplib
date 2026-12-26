@@ -32,6 +32,10 @@ writer gets wrong, the standard's text is what `dumps` writes):
 
 from __future__ import annotations
 
+import contextlib
+import re
+import time
+
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -404,6 +408,100 @@ def test_11_1_data_section_parameters(
 )
 def test_11_1_legal_data_sections(sections: str, schemas: str) -> None:
     assert _codes(_file(sections, schemas=schemas)) == []
+
+
+# -- the scanner: string literals in linear time ------------------------------------
+
+#: The STRING token's alternatives, as a plain backtracking pattern: the
+#: reference for where a string ends (the scanner's own is possessive, with
+#: `_Strings` where its greedy parse cannot close the string).
+_STRING_UNITS = [
+    r"[^'\\]",
+    r"''",
+    r"\\X2\\[0-9A-Fa-f]*\\X0\\",
+    r"\\X4\\[0-9A-Fa-f]*\\X0\\",
+    r"\\X\\[0-9A-Fa-f]{2}",
+    r"\\S\\.",
+    r"\\P[A-Za-z]\\",
+    r"\\[NF]\\",
+    r"\\\\",
+    r"\\",
+]
+_BACKTRACKING = re.compile("'(?:" + "|".join(_STRING_UNITS) + ")*'", re.DOTALL)
+
+
+def _first_string(text: str) -> int | None:
+    """The length of the first token if it is a STRING, None on an error."""
+    try:
+        tok = next(iter(tokenize(text)))
+    except StepSyntaxError:
+        return None
+    assert tok.kind == "STRING" and tok.start == 0
+    return len(tok.value)
+
+
+#: What string bodies are made of: the directives' pieces and plain text.
+_PIECES = ["'", "''", "\\", "\\\\", "\\S\\", "\\X2\\", "\\X0\\", "\\X\\", "\\P"]
+_PIECES += ["S", "X", "2", "4", "0", "P", "N", "F", "A7", "a", " ", ","]
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    st.lists(
+        st.sampled_from(_PIECES),
+        max_size=12,
+    )
+)
+def test_strings_end_where_the_pattern_says(parts: list[str]) -> None:
+    text = "'" + "".join(parts)
+    m = _BACKTRACKING.match(text)
+    assert _first_string(text) == (m.end() if m else None)
+
+
+@pytest.mark.parametrize(
+    ("text", "length"),
+    [
+        # \\ is an escaped backslash, so the S\ after it starts no directive
+        ("'\\\\S\\'' ", 6),
+        ("'\\\\S\\','x'", 6),
+        # \S\' is the shifted quote when nothing else closes the string ...
+        ("'a\\S\\''", 7),
+        # ... and an escaped quote '' gives way to a closing one at the end
+        ("'ab''", 4),
+        ("'see \\X\\A7 4.1'", 15),
+    ],
+)
+def test_string_ends(text: str, length: int) -> None:
+    assert _first_string(text) == length
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Backtracking into the pattern was exponential on these: 44
+        # repetitions took over a minute before 2.12.0.
+        "'" + "\\S\\" * 5000,
+        "'" + "\\S\\" * 5000 + "'",
+        "'" * 100_001,
+        "#1=A(" + "'a''," * 20_000,
+        "/* c */" * 20_000 + "?",
+    ],
+)
+def test_hostile_strings_scan_in_linear_time(text: str) -> None:
+    start = time.perf_counter()
+    with contextlib.suppress(StepSyntaxError):
+        list(tokenize(text))
+    assert time.perf_counter() - start < 2.0
+
+
+def test_separators_at_the_end_end_the_tokens() -> None:
+    assert [t.value for t in tokenize("#1 /* c */ \\N\\\n")] == ["#1"]
+
+
+def test_a_failing_token_does_not_let_a_comment_swallow_text() -> None:
+    with pytest.raises(StepSyntaxError) as caught:
+        list(tokenize("#1=A(1); /* c1 */ ? /* c2 */ #2=B();"))
+    assert caught.value.pos == 18
 
 
 # -- the reader's leniencies, pinned -----------------------------------------------
