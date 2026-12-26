@@ -494,6 +494,64 @@ def test_hostile_strings_scan_in_linear_time(text: str) -> None:
     assert time.perf_counter() - start < 2.0
 
 
+def test_signatures_scan_in_linear_time() -> None:
+    """Each SIGNATURE without an ENDSEC once rescanned the rest: quadratic."""
+    text = step_text("#1=A(1);") + "SIGNATURE " * 400_000
+    start = time.perf_counter()
+    assert loads(text).exchange.signatures == []
+    assert time.perf_counter() - start < 2.0
+
+
+def test_signatures_end_at_the_first_endsec() -> None:
+    tail = "SIGNATURE abc ENDSEC; SIGNATURE ENDSEC ; xSIGNATURE d ENDSEC;SIGNATURE e"
+    found = loads(step_text("#1=A(1);") + tail).exchange.signatures
+    assert [s.content for s in found] == ["abc", "", "d"]
+
+
+@pytest.mark.parametrize(
+    ("data", "before"),
+    [
+        ("#1=A(" + "(" * 101 + ")" * 101 + ");", ""),
+        ("#1=A(" + "B(" * 101 + "1" + ")" * 101 + ");", ""),
+        ("#1=A(1);", "ANCHOR;<a>=" + "(" * 101 + ")" * 101 + ";ENDSEC;"),
+    ],
+    ids=["lists", "typed", "anchor"],
+)
+def test_deep_nesting_is_a_syntax_error(data: str, before: str) -> None:
+    """Not a RecursionError: Python's limit was reached at 330 levels."""
+    with pytest.raises(StepSyntaxError, match="nested more than 100 deep"):
+        loads(step_text(data, before_data=before))
+    with pytest.raises(StepSyntaxError):  # far deeper fails the same way
+        loads(step_text("#1=A(" + "(" * 100_000 + ");"))
+
+
+def test_nesting_up_to_the_limit_is_read() -> None:
+    model = model_of("#1=A(" + "(" * 100 + ")" * 100 + ");")
+    value = model[1][0]  # Any: the accessor, as in an application
+    for _ in range(99):
+        (value,) = value
+    assert value == []
+
+
+@pytest.mark.parametrize(
+    ("data", "before"),
+    [
+        ("#1=A(" + "9" * 5000 + ");", ""),
+        ("#" + "9" * 5000 + "=A(1);", ""),
+        ("#1=A(#" + "9" * 5000 + ");", ""),
+        ("#1=A(@" + "9" * 5000 + ");", ""),
+        ("#1=A(1);", "REFERENCE;#" + "9" * 5000 + "=<x.stp#1>;ENDSEC;"),
+    ],
+    ids=["integer", "instance", "reference", "value", "reference-section"],
+)
+def test_integers_python_cannot_convert_are_syntax_errors(
+    data: str, before: str
+) -> None:
+    """Not a ValueError (decimal conversion stops at 4300 digits)."""
+    with pytest.raises(StepSyntaxError, match="5000 digits is too long"):
+        loads(step_text(data, before_data=before))
+
+
 def test_separators_at_the_end_end_the_tokens() -> None:
     assert [t.value for t in tokenize("#1 /* c */ \\N\\\n")] == ["#1"]
 

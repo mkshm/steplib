@@ -1055,7 +1055,7 @@ wheels = [
 
 [[package]]
 name = "step21-render"
-version = "0.19.0"
+version = "0.19.1"
 source = { editable = "renderer" }
 dependencies = [
     { name = "glfw" },
@@ -1100,7 +1100,7 @@ dev = [
 
 [[package]]
 name = "steplib"
-version = "2.12.1"
+version = "2.12.2"
 source = { editable = "." }
 
 [package.dev-dependencies]

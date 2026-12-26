@@ -29,11 +29,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from step21 import EntityInstance, StepError
+from step21 import EntityInstance
 
 from .alignment import AlignmentError
 from .brep import BREP_ROOTS, BrepTessellator
-from .errors import RenderError
+from .errors import BAD_DATA, RenderError
 from .geometry import FloatArray, Tolerance
 from .scene import Scene
 from .surfaces import (
@@ -235,7 +235,7 @@ class FeatureReader:
                 self._faces[item.id] = {
                     f.id: (f, flip) for f, flip in tess.faces_of(item)
                 }
-            except StepError as exc:
+            except BAD_DATA as exc:
                 raise AlignmentError(f"face has no exact surface ({exc})") from exc
         return self._faces[item.id], tess
 
@@ -266,7 +266,7 @@ class FeatureReader:
             try:
                 surface, same_sense = tess._face_surface(found)
                 loops = tess.face_loops(found, set())
-            except (StepError, RenderError, ValueError, IndexError) as exc:
+            except BAD_DATA as exc:
                 raise AlignmentError(f"face has no exact surface ({exc})") from exc
             if surface is None:
                 # A plain FACE (a faceted B-rep's POLY_LOOP face) is planar:
@@ -299,7 +299,7 @@ class FeatureReader:
             if surface is None:
                 raise AlignmentError("face has no exact surface")
             rings = face_rings(surface, loops, same_sense) if loops else []
-        except (StepError, RenderError, ValueError, IndexError) as exc:
+        except BAD_DATA as exc:
             if isinstance(exc, AlignmentError):
                 raise
             raise AlignmentError(f"face has no exact surface ({exc})") from exc

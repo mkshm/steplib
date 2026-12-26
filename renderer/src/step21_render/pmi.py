@@ -48,7 +48,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-import step21
 from step21 import (
     EntityInstance,
     EntityRef,
@@ -58,7 +57,7 @@ from step21 import (
 
 from .camera import OrbitCamera
 from .curves import IMPLICIT_KNOTS, WRAPPERS, curve_from_entity, trim_range
-from .errors import RenderError, UnsupportedEntityError
+from .errors import BAD_DATA, RenderError, UnsupportedEntityError
 from .geometry import (
     FloatArray,
     Frame,
@@ -76,7 +75,7 @@ from .geometry import (
 from .mesh import RGB
 from .section import Plane, Region, complement, half_space, intersection, union
 from .style import ANNOTATION_STYLES, style_colour
-from .tessellated import TRIANGULATED, triangulated_mesh
+from .tessellated import TRIANGULATED, file_indices, triangulated_mesh
 
 #: Colour of annotations without a curve or fill style.
 ANNOTATION_COLOR: RGB = (0.10, 0.10, 0.12)
@@ -350,7 +349,7 @@ def invisible_items(inv: EntityInstance) -> set[int]:
                     out.add(styled.id)
             else:
                 out.add(value.id)
-        except step21.StepError:  # a broken reference hides nothing
+        except BAD_DATA:  # a broken reference hides nothing
             continue
     return out
 
@@ -374,7 +373,7 @@ class _Geometry:
             p = params(item, "TESSELLATED_CURVE_SET")
             table = _coordinates(ref(item, p[-2]))
             for strip in p[-1]:
-                idx = np.asarray(strip, dtype=np.int64) - 1
+                idx = file_indices(strip, len(table), "a curve point") - 1
                 if len(idx) >= 2:
                     lines.append(table[idx])
         elif any(item.has_type(k) for k in TRIANGULATED):
@@ -600,7 +599,7 @@ def _read_clipping(
         view.region(flip=True)  # drawable either way round
     except UnsupportedEntityError as exc:
         unsupported[exc.keyword] += 1
-    except step21.StepError:
+    except BAD_DATA:
         view.section = ()
         unsupported[kind(cam)] += 1
 
@@ -661,7 +660,7 @@ def collect_pmi(
             item = model[value.id]
             try:
                 found += _members(item, set())
-            except step21.StepError:  # a malformed callout or plane: skip it
+            except BAD_DATA:  # a malformed callout or plane: skip it
                 unsupported[kind(item)] += 1
         listed = frozenset(x.id for x in found if is_annotation(x))
         shown = listed - hidden_in.get(rep_id, set())
@@ -678,7 +677,7 @@ def collect_pmi(
                 _read_clipping(cam, placed, view, unsupported)
             except UnsupportedEntityError as exc:
                 unsupported[exc.keyword] += 1
-            except step21.StepError:  # malformed camera: skip it, say so
+            except BAD_DATA:  # malformed camera: skip it, say so
                 unsupported[kind(cam)] += 1
     geometry = _Geometry(tol, unsupported)
     annotations: list[Annotation] = []
@@ -694,7 +693,7 @@ def collect_pmi(
         except UnsupportedEntityError as exc:
             unsupported[exc.keyword] += 1
             continue
-        except step21.StepError:  # malformed geometry: skip it, say so
+        except BAD_DATA:  # malformed geometry: skip it, say so
             unsupported[kind(occ)] += 1
             continue
         lines = _segments(polylines)

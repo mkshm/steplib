@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 
 from .alignment import Solved
 from .camera import OrbitCamera
-from .errors import GLUnavailableError
+from .errors import GLUnavailableError, RenderError
 from .geometry import FloatArray
 from .mesh import RGB
 from .pmi import Annotation, Highlight, SavedView
@@ -359,6 +359,11 @@ class GpuScene:
         self._mesh_vao: Any = None
         self._line_vao: Any = None
         if mesh.triangle_count:
+            # An index outside the vertex buffer is undefined behaviour in
+            # OpenGL (a read of other memory, or a crash, depending on the
+            # driver): every mesh source checks its indices; this is the last.
+            if mesh.triangles.min() < 0 or mesh.triangles.max() >= len(mesh.positions):
+                raise RenderError("a triangle refers to a vertex the mesh lacks")
             data = np.hstack([mesh.positions - self.center, mesh.normals, mesh.colors])
             vbo = ctx.buffer(np.ascontiguousarray(data, dtype=np.float32).tobytes())
             ibo = ctx.buffer(

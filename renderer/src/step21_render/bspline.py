@@ -22,6 +22,41 @@ def expand_knots(multiplicities: Sequence[int], knots: Sequence[float]) -> Float
     return np.repeat(np.asarray(knots, dtype=np.float64), np.asarray(multiplicities))
 
 
+def file_knots(
+    degree: int,
+    n_ctrl: int,
+    multiplicities: Sequence[int],
+    knots: Sequence[float],
+) -> FloatArray:
+    """The knot vector of a B-spline entity's own knots, checked first.
+
+    The multiplicities come from the file, so they are checked before the
+    vector is built: one multiplicity of 2e9 would otherwise allocate 16 GB.
+    ISO 10303-42 (b_spline_curve_with_knots, constraints_param_b_spline) asks
+    for a degree of at least 1, more control points than the degree,
+    multiplicities of at least 1 adding up to `n_ctrl + degree + 1`, and
+    distinct, increasing (here also finite) knots.
+
+    Raises:
+        RenderError: If any of that does not hold.
+    """
+    if degree < 1 or n_ctrl <= degree:
+        raise RenderError(f"{n_ctrl} control points do not fit degree {degree}")
+    if len(multiplicities) != len(knots):
+        raise RenderError("knot multiplicities and knots differ in length")
+    if any(m < 1 for m in multiplicities):
+        raise RenderError("a knot multiplicity is below 1")
+    if sum(multiplicities) != n_ctrl + degree + 1:
+        raise RenderError(
+            f"knot multiplicities add up to {sum(multiplicities)}, "
+            f"not {n_ctrl + degree + 1} ({n_ctrl} control points, degree {degree})"
+        )
+    values = np.asarray(knots, dtype=np.float64)
+    if not np.isfinite(values).all() or (np.diff(values) <= 0.0).any():
+        raise RenderError("the knots are not finite and increasing")
+    return expand_knots(multiplicities, knots)
+
+
 def default_knots(form: str, degree: int, n_ctrl: int) -> FloatArray:
     """The knot vector of a B-spline whose entity carries none (ISO 10303-42).
 

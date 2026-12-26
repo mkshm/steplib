@@ -61,6 +61,24 @@ def _smooth_normals(positions: FloatArray, triangles: IntArray) -> FloatArray:
     return acc / np.where(length == 0.0, 1.0, length)
 
 
+def file_indices(values: object, count: int, what: str) -> IntArray:
+    """1-based indices from the file, checked to name one of `count` points.
+
+    Unchecked, 0 would become -1, which numpy reads as the last point and the
+    GPU as index 4294967295: a read outside the vertex buffer.
+
+    Raises:
+        RenderError: If one is out of range (or not an integer).
+    """
+    try:
+        array = np.asarray(values, dtype=np.int64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RenderError(f"{what} index is not an integer") from exc
+    if array.size and (array.min() < 1 or array.max() > count):
+        raise RenderError(f"{what} index is outside 1..{count}")
+    return array
+
+
 def triangulated_mesh(item: EntityInstance) -> FaceMesh:
     """Build the triangles of one TRIANGULATED_* / COMPLEX_TRIANGULATED_* item.
 
@@ -79,12 +97,16 @@ def triangulated_mesh(item: EntityInstance) -> FaceMesh:
     is_face = keyword.endswith("_FACE")
     pnindex = p[5] if is_face else p[4]
     rest = p[6:] if is_face else p[5:]
-    positions = table[np.asarray(pnindex, dtype=np.int64) - 1] if pnindex else table
+    if pnindex:
+        chosen = file_indices(pnindex, len(table), "pnindex")
+        positions = table[chosen - 1]
+    else:
+        positions = table
     if keyword.startswith("COMPLEX_"):
         tris = _strip_triangles(rest[0]) + _fan_triangles(rest[1])
     else:
         tris = [(t[0], t[1], t[2]) for t in rest[0]]
-    triangles = np.array(tris, dtype=np.int64).reshape(-1, 3) - 1
+    triangles = file_indices(tris, len(positions), "a triangle").reshape(-1, 3) - 1
     keep = (
         (triangles[:, 0] != triangles[:, 1])
         & (triangles[:, 1] != triangles[:, 2])

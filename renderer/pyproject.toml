@@ -1,6 +1,6 @@
 [project]
 name = "step21-render"
-version = "0.19.0"
+version = "0.19.1"
 description = "OpenGL renderer for STEP models read with step21 (B-rep tessellation + viewer)"
 readme = "README.md"
 requires-python = ">=3.12"

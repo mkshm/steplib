@@ -10,10 +10,10 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 import numpy as np
-from step21 import EntityInstance, EntityRef, StepError
+from step21 import EntityInstance, EntityRef
 
 from .curves import Curve, curve_from_entity
-from .errors import RenderError, UnsupportedEntityError
+from .errors import BAD_DATA, RenderError, UnsupportedEntityError
 from .geometry import FloatArray, Tolerance, is_true, kind, params, point, ref, refs
 from .stitch import conform, edge_stops
 from .surfaces import Surface, surface_from_entity
@@ -261,7 +261,7 @@ class BrepTessellator:
         """Ids of the EDGE_CURVEs bounding `faces` (nothing is sampled)."""
         found: set[int] = set()
         for face in faces:
-            with contextlib.suppress(StepError):  # the face reports it itself
+            with contextlib.suppress(*BAD_DATA):  # the face reports it itself
                 found.update(_bound_edges(face))
         return found
 
@@ -287,7 +287,7 @@ class BrepTessellator:
                     known = self._edge_surfaces.setdefault(edge_id, [])
                     if all(s is not surface for s in known):
                         known.append(surface)
-            except StepError:
+            except BAD_DATA:
                 continue  # the face itself reports it when tessellated
 
     def edge_polylines(
@@ -396,16 +396,24 @@ class BrepTessellator:
         return self._surface(ref(face, p[2])), is_true(p[3])
 
     def face(self, face: EntityInstance, used: set[int]) -> FaceMesh:
-        """Tessellate one face (ADVANCED_FACE, FACE_SURFACE or FACE)."""
+        """Tessellate one face (ADVANCED_FACE, FACE_SURFACE or FACE).
+
+        A face that cannot be read or meshed (an unsupported entity, values
+        out of range: `BAD_DATA`) is a failed face with no triangles; the
+        other faces of its item are meshed as usual.
+        """
         self.stats.faces += 1
         try:
-            loops = self.face_loops(face, used)
-            surface, same_sense = self._face_surface(face)
-        except StepError as exc:
+            return self._face(face, used)
+        except BAD_DATA as exc:
             if isinstance(exc, UnsupportedEntityError):
                 self.stats.unsupported[exc.keyword] += 1
             self.stats.failed_faces += 1
             return planar_fallback([])
+
+    def _face(self, face: EntityInstance, used: set[int]) -> FaceMesh:
+        loops = self.face_loops(face, used)
+        surface, same_sense = self._face_surface(face)
         if surface is None:
             mesh = planar_fallback(loops)
             # A plain FACE (faceted B-rep) is planar by definition.
@@ -417,6 +425,8 @@ class BrepTessellator:
                 mesh = planar_fallback([])
         else:
             mesh = tessellate_face(surface, loops, same_sense, self.tol)
+        if not (np.isfinite(mesh.positions).all() and np.isfinite(mesh.normals).all()):
+            raise RenderError(f"#{face.id}: the face's mesh is not finite")
         if mesh.fallback:
             self.stats.fallback_faces += 1
         if len(mesh.triangles) == 0:
@@ -497,8 +507,14 @@ class BrepTessellator:
         if self.on_join is not None:
             self.on_join()
         meshes = conform(meshes)
-        for (face, flipped), mesh in zip(listed, meshes, strict=True):
-            self._onto_surface(face, flipped, mesh)
+        for k, ((face, flipped), mesh) in enumerate(zip(listed, meshes, strict=True)):
+            try:
+                self._onto_surface(face, flipped, mesh)
+                if not np.isfinite(mesh.positions).all():
+                    raise RenderError(f"#{face.id}: the face's mesh is not finite")
+            except BAD_DATA:  # values the face could still be meshed with
+                self.stats.failed_faces += 1
+                meshes[k] = planar_fallback([])
         faces = [
             TessellatedFace(face.id, mesh)
             for (face, _), mesh in zip(listed, meshes, strict=True)
@@ -545,7 +561,7 @@ class BrepTessellator:
             return
         try:
             surface, same_sense = self._face_surface(face)
-        except StepError:  # pragma: no cover - `face` reported it already
+        except BAD_DATA:  # pragma: no cover - `face` reported it already
             return
         if surface is None:
             return

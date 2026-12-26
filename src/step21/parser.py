@@ -39,8 +39,16 @@ from .tokenizer import Token, TokenStream, strip_controls
 
 __all__ = ["Parser", "parse"]
 
-# Trailing signature sections, scanned from the raw text after the end marker.
-_SIGNATURE = re.compile(r"SIGNATURE\b(.*?)\bENDSEC\s*;", re.DOTALL)
+# Trailing signature sections, scanned from the raw text after the end marker:
+# each start, then its end searched once (one lazy pattern for both rescans the
+# rest of the text from every start that has no end: quadratic).
+_SIGNATURE = re.compile(r"SIGNATURE\b")
+_ENDSEC = re.compile(r"\bENDSEC\s*;")
+
+#: How deeply lists and typed parameters may nest. Real files nest a few
+#: levels; the limit keeps a hostile file from exhausting Python's recursion
+#: (here and in everything that walks the values) and fails it cleanly.
+MAX_NESTING = 100
 
 
 class Parser:
@@ -67,6 +75,7 @@ class Parser:
         self._print_directives = print_directives
         self._duplicates = duplicates
         self._dropped: list[int] = []
+        self._depth = 0
 
     # -- helpers ---------------------------------------------------------
     def _err(self, message: str, tok: Token | None) -> StepSyntaxError:
@@ -180,7 +189,15 @@ class Parser:
             ts.next()
             return Resource(tok.value[1:-1])
         if tok.kind == "LPAREN":
-            return self._anchor_item_list()
+            if self._depth >= MAX_NESTING:
+                raise self._err(
+                    f"anchor items nested more than {MAX_NESTING} deep", tok
+                )
+            self._depth += 1
+            try:
+                return self._anchor_item_list()
+            finally:
+                self._depth -= 1
         return self._value()  # reuses the scalar/ref grammar
 
     def _anchor_item_list(self) -> list[AnchorItem]:
@@ -215,6 +232,7 @@ class Parser:
                     tok,
                 )
             ts.next()
+            self._int(tok.value[1:], tok)  # a name its users can convert
             ts.expect("EQ")
             resource = ts.expect("RESOURCE")
             ts.expect("SEMI")
@@ -267,7 +285,7 @@ class Parser:
         # ENTITY_INSTANCE_NAME "=" ( SIMPLE_RECORD | SUBSUPER_RECORD ) ";" .
         ts = self._ts
         name_tok = ts.expect("ENTITY")
-        ident = int(name_tok.value[1:])
+        ident = self._int(name_tok.value[1:], name_tok)
         ts.expect("EQ")
         if self._peek_kind() == "LPAREN":
             records = self._subsuper_record()
@@ -333,15 +351,34 @@ class Parser:
         if tok is None:
             raise self._err("expected a parameter", tok)
         kind = tok.kind
-        if kind == "LPAREN":
-            return self._list()
-        if kind in ("KEYWORD", "USER_KEYWORD"):
+        if kind not in ("LPAREN", "KEYWORD", "USER_KEYWORD"):
+            return self._value()
+        if self._depth >= MAX_NESTING:
+            raise self._err(f"parameters nested more than {MAX_NESTING} deep", tok)
+        self._depth += 1
+        try:
+            if kind == "LPAREN":
+                return self._list()
             # TYPED_PARAMETER = KEYWORD "(" PARAMETER ")" .
             ts.next()
             ts.expect("LPAREN")
             inner = self._parameter_list_until_rparen()
             return TypedParameter(keyword=tok.value, parameters=inner)
-        return self._value()
+        finally:
+            self._depth -= 1
+
+    def _int(self, digits: str, tok: Token) -> int:
+        """`digits` as an integer, or a syntax error if Python cannot convert it.
+
+        Decimal conversion is limited (`sys.get_int_max_str_digits`, 4300
+        digits by default) because it is quadratic.
+        """
+        try:
+            return int(digits)
+        except ValueError:
+            raise self._err(
+                f"integer of {len(digits)} digits is too long", tok
+            ) from None
 
     def _value(self) -> Parameter:
         """Parse a scalar, reference or sentinel (UNTYPED_PARAMETER minus LIST)."""
@@ -350,7 +387,7 @@ class Parser:
             raise self._err("expected a value but reached end of input", tok)
         kind = tok.kind
         if kind == "INT":
-            return int(tok.value)
+            return self._int(tok.value, tok)
         if kind == "REAL":
             return float(tok.value)
         if kind == "STRING":
@@ -363,9 +400,9 @@ class Parser:
         if kind == "ENUM":
             return Enumeration(tok.value[1:-1])
         if kind == "ENTITY":
-            return EntityRef(int(tok.value[1:]))
+            return EntityRef(self._int(tok.value[1:], tok))
         if kind == "VALUE":
-            return ValueRef(int(tok.value[1:]))
+            return ValueRef(self._int(tok.value[1:], tok))
         if kind == "CONST_ENTITY":
             return ConstantRef(tok.value[1:], value_instance=False)
         if kind == "CONST_VALUE":
@@ -394,11 +431,15 @@ class Parser:
 
     # -- signatures ------------------------------------------------------
     def _signatures(self, end_offset: int) -> list[Signature]:
-        tail = self._text[end_offset:]
-        return [
-            Signature(scheme="", content=m.group(1).strip())
-            for m in _SIGNATURE.finditer(tail)
-        ]
+        text, found, pos = self._text, [], end_offset
+        while (start := _SIGNATURE.search(text, pos)) is not None:
+            end = _ENDSEC.search(text, start.end())
+            if end is None:  # nor for any later start
+                break
+            content = text[start.end() : end.start()].strip()
+            found.append(Signature(scheme="", content=content))
+            pos = end.end()
+        return found
 
 
 def parse(

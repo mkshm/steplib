@@ -14,7 +14,7 @@ from step21 import EntityInstance
 from .bspline import (
     Basis,
     default_knots,
-    expand_knots,
+    file_knots,
     homogeneous,
     surface_points,
     surface_second,
@@ -750,7 +750,8 @@ def _bspline_surface(inst: EntityInstance, keyword: str) -> BSplineSurface:
             knots = default_knots(_IMPLICIT_KNOTS[keyword], degree, net.shape[axis])
         else:
             mults = [int(m) for m in own[axis]]
-            knots = expand_knots(mults, [number(x) for x in own[2 + axis]])
+            values = [number(x) for x in own[2 + axis]]
+            knots = file_knots(degree, net.shape[axis], mults, values)
         bases.append(Basis(degree, knots))
     return BSplineSurface(bases[0], bases[1], homogeneous(net, weights))
 

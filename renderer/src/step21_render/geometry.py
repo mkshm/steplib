@@ -194,12 +194,19 @@ def number(value: Any) -> float:
     """Read a REAL parameter, unwrapping typed parameters like `LENGTH_MEASURE(5.)`.
 
     Raises:
-        RenderError: If the value is not numeric.
+        RenderError: If the value is not numeric, or not finite (`1.E999`
+            reads as infinity, and an INTEGER may be too large for a float).
     """
     if isinstance(value, TypedParameter) and value.parameters:
         return number(value.parameters[0])
     if isinstance(value, int | float) and not isinstance(value, bool):
-        return float(value)
+        try:
+            result = float(value)
+        except OverflowError:
+            result = math.inf
+        if not math.isfinite(result):
+            raise RenderError(f"expected a finite number, got {value!r}")
+        return result
     raise RenderError(f"expected a number, got {value!r}")
 
 

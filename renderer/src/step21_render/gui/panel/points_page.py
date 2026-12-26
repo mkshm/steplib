@@ -128,9 +128,15 @@ class PointsPage:
         folder = output_folder(self.folder)
         chosen = self.chosen_alignment()
         suffix = "" if chosen is None else safe_suffix(chosen[0])
-        job = PointJob(
-            free_path(folder, stem, suffix), copy.deepcopy(self.chosen_groups())
-        )
+        groups = copy.deepcopy(self.chosen_groups())
+        try:
+            path = free_path(folder, stem, suffix)
+        except OSError as exc:  # the folder stopped taking files meanwhile
+            job = PointJob(folder / f"{stem}-points.xyz", groups, status="failed")
+            job.error = f"{type(exc).__name__}: {exc}"
+            self.job = job
+            return job
+        job = PointJob(path, groups)
         job.alignment = chosen
         self.job = job
         job.start(self.scene, self.notify, self.progress)

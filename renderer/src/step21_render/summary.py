@@ -14,9 +14,10 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from step21 import EntityInstance, EntityRef, StepError, StepModel
+from step21 import EntityInstance, EntityRef, StepModel
 
 from .curves import WRAPPERS
+from .errors import BAD_DATA
 from .geometry import params, ref
 
 if TYPE_CHECKING:
@@ -122,7 +123,7 @@ def surface_type(face: EntityInstance) -> str:
             geometry = params(face, keyword)[2]
             try:
                 return _named(ref(face, geometry), _SURFACES)
-            except StepError:  # a face that could not be read
+            except BAD_DATA:  # a face that could not be read
                 return "unknown"
     if face.has_type("FACE"):
         return "planar (faceted)"

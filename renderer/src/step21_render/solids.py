@@ -15,6 +15,7 @@ stitched together first (see `stitch`).
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import math
 from collections.abc import Iterator, Sequence
@@ -26,7 +27,7 @@ from step21 import OMITTED, EntityInstance, EntityRef, Enumeration, StepModel
 
 from .brep import BrepTessellator
 from .curves import WRAPPERS, Conic, Line, curve_from_entity, trim_range
-from .errors import RenderError, UnsupportedEntityError
+from .errors import BAD_DATA, RenderError, UnsupportedEntityError
 from .geometry import (
     FloatArray,
     Frame,
@@ -134,13 +135,26 @@ def model_size(model: StepModel) -> float:
     for keyword, (first, stop) in (PRIMITIVES | _MODELS).items():
         for inst in model.by_type(keyword):
             found = True
-            for value in params(inst, keyword)[first:stop]:
-                if isinstance(value, int | float):
-                    size = max(size, 2.0 * abs(value))
+            with contextlib.suppress(*BAD_DATA):  # read when it is drawn
+                for value in params(inst, keyword)[first:stop]:
+                    if isinstance(value, int | float) and not isinstance(value, bool):
+                        size = max(size, 2.0 * abs(number(value)))
     if not found:
         return 0.0
-    places = [point(inst) for inst in model.by_type("CARTESIAN_POINT")]
-    return max(size, float(np.linalg.norm(np.ptp(places, axis=0))) if places else 0.0)
+    places = []
+    for inst in model.by_type("CARTESIAN_POINT"):
+        with contextlib.suppress(*BAD_DATA):  # a bad point is no size
+            places.append(point(inst))
+    return max(size, spread(places))
+
+
+def spread(points: Sequence[FloatArray]) -> float:
+    """The diagonal of the points' box (0 for none, or if it overflows)."""
+    if len(points) < 2:
+        return 0.0
+    with np.errstate(over="ignore", invalid="ignore"):
+        diagonal = float(np.linalg.norm(np.ptp(np.asarray(points), axis=0)))
+    return diagonal if math.isfinite(diagonal) else 0.0
 
 
 # --------------------------------------------------------------------------

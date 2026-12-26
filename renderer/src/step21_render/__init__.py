@@ -29,7 +29,7 @@ from .summary import GeometrySummary
 if TYPE_CHECKING:
     from .render import GpuScene, OffscreenRenderer
 
-__version__ = "0.19.0"
+__version__ = "0.19.1"
 
 __all__ = [
     "VIEWS",

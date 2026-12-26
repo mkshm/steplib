@@ -642,10 +642,18 @@ def _install_callbacks(
             viewport=(0, bottom, width, height), components=3, alignment=1
         )
         image = np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 3)[::-1]
-        state.shots += 1
         stem = Path(live.scene.name).stem or "step21-render"
-        path = Path(f"{stem}-{state.shots}.png")
-        write_png(path, np.ascontiguousarray(image))
+        while True:  # the next number not taken (an earlier session's shots stay)
+            state.shots += 1
+            path = Path(f"{stem}-{state.shots}.png")
+            try:
+                write_png(path, np.ascontiguousarray(image), exclusive=True)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                print(f"screenshot not saved: {exc}")
+                return
+            break
         print(f"saved {path}")
 
     def act(action: str, value: object) -> None:

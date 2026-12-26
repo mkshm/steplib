@@ -385,6 +385,9 @@ those too.
 The app has no console: errors are shown in a message box (`launcher.py`), and
 screenshots of a double-clicked file go to your Pictures folder. Surface points
 files go beside the STEP file, or to Documents when its folder is read-only.
+Neither ever replaces a file: a screenshot takes the next free number
+(`<file>-<n>.png`), and a points file's numbered name is reserved when you
+press Save.
 Both packages come from this repository's source.
 
 ## Python API
@@ -480,6 +483,18 @@ the drawing in another moderngl context.
   and the surface/seam/intersection/trimmed curve wrappers.
 * AP242 tessellated geometry: `TESSELLATED_SOLID`/`SHELL`,
   `(COMPLEX_)TRIANGULATED_FACE`, `(COMPLEX_)TRIANGULATED_SURFACE_SET`.
+* What the file gives is checked before it is used: a B-spline's knot
+  multiplicities must add up to control points + degree + 1 (ISO 10303-42),
+  each at least 1, with finite, increasing knots, and every index of a
+  triangulated item must name one of its points. Anything else is counted in
+  `scene.stats.unsupported` (unchecked, one multiplicity of 2e9 asked for
+  16 GB, and an index of 0 reached the GPU as 4294967295). One bad value
+  costs only what it is in: a face that cannot be meshed (an infinite
+  coordinate such as `1.E999`, a list of the wrong length, a reference to
+  the wrong kind of entity) is a failed face and the rest of its body is
+  drawn; a body, annotation or saved view that cannot be read is counted in
+  `scene.stats.unsupported`, and so is a placement that moves a copy beyond
+  floating point (`placements out of range`).
 * Swept solids: `EXTRUDED_`/`REVOLVED_` `FACE_SOLID` and `AREA_SOLID`
   (planar profiles, with holes), `SWEPT_DISK_SOLID` (corners are mitred).
 * CSG: the primitives `BLOCK`, `RIGHT_ANGULAR_WEDGE`, `RECTANGULAR_PYRAMID`,

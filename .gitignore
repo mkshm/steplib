@@ -27,9 +27,6 @@ dist/
 htmlcov/
 coverage.xml
 
-# Node (package.json only pulls in uv)
-node_modules/
-
 # Agent folders (Claude Code and others) and plan scratch workspaces
 .agents/
 .superpowers/

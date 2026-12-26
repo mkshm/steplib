@@ -418,7 +418,10 @@ class Validator:
                 prepared(self.model), schema, integrity=False, check_where=run.rules
             )
             run.status = "done"
-        except (OSError, step21.StepError, RecursionError) as exc:
+        # Any error ends the run as failed: one the validator raises on
+        # malformed data must never leave the page (and the status bar's
+        # task) waiting forever.
+        except Exception as exc:  # reported as the run's error
             run.error = f"{type(exc).__name__}: {exc}"
             run.status = "failed"
         run.seconds = time.perf_counter() - run.started

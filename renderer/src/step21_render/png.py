@@ -42,10 +42,23 @@ def encode_png(image: NDArray[np.uint8]) -> bytes:
     )
 
 
-def write_png(path: str | os.PathLike[str], image: NDArray[np.uint8]) -> None:
-    """Write an (h, w, 3) uint8 RGB image to `path`."""
-    with open(path, "wb") as fh:
-        fh.write(encode_png(image))
+def write_png(
+    path: str | os.PathLike[str], image: NDArray[np.uint8], *, exclusive: bool = False
+) -> None:
+    """Write an (h, w, 3) uint8 RGB image to `path`.
+
+    Args:
+        path: The file.
+        image: The image.
+        exclusive: Only as a new file: never replace one.
+
+    Raises:
+        FileExistsError: If `exclusive` and `path` exists.
+        OSError: If it cannot be written.
+    """
+    data = encode_png(image)
+    with open(path, "xb" if exclusive else "wb") as fh:
+        fh.write(data)
 
 
 def decode_png(data: bytes) -> NDArray[np.uint8]:

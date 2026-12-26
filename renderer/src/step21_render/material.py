@@ -54,10 +54,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
-from step21 import EntityInstance, StepError
+from step21 import EntityInstance
 
 from .brep import BrepTessellator
-from .errors import RenderError
+from .errors import BAD_DATA, RenderError
 from .geometry import FloatArray, Tolerance, kind
 from .points import inside, plane_of
 from .scene import Scene
@@ -206,7 +206,7 @@ def _read_solid(
                     raise RenderError("face without a supported surface")
                 surface, same_sense = plane_of(loops), True
             faces.append(_face(surface, loops, same_sense))
-        except (StepError, RenderError, ValueError, IndexError) as exc:
+        except BAD_DATA as exc:
             if hasattr(exc, "keyword"):
                 reason = str(exc.keyword)
             else:

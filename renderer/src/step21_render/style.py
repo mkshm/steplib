@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from step21 import EntityInstance, EntityRef, Enumeration, StepError, StepModel
+from step21 import EntityInstance, EntityRef, Enumeration, StepModel
 
+from .errors import BAD_DATA
 from .geometry import number, params, ref, refs
 from .mesh import RGB
 
@@ -99,7 +100,7 @@ def styled_colours(model: StepModel) -> dict[int, RGB]:
             if len(p) >= 3 and isinstance(p[2], EntityRef):
                 try:
                     rgb = style_colour(si, p[1])
-                except StepError:  # a broken style colours nothing
+                except BAD_DATA:  # a broken style colours nothing
                     continue
                 if rgb is not None:
                     out[p[2].id] = rgb

@@ -741,6 +741,13 @@ root schema; `-r NAME` chooses one).
   instead of comparing every pair: the same results, linear instead of
   quadratic on sets of instances (4,000 instances: a union 0.67 s -> under
   0.01 s), though the NIST files' rules gain only a few per cent.
+- 2.12.2: hostile input fails cleanly. Lists and typed parameters nested
+  more than 100 deep (`step21.parser.MAX_NESTING`), and integers or
+  instance names longer than Python converts (4300 digits), are a
+  `StepSyntaxError` instead of a `RecursionError` or `ValueError` (Python's
+  recursion limit was reached at 330 levels; real files nest a few).
+  Signatures after the end are found in linear time: text repeating
+  `SIGNATURE` with no `ENDSEC` was quadratic (400 KB took 70 s).
 - 2.12.0: ISO 10303-21 conformance. Control characters are ignored within
   tokens and strings (a string broken over two lines no longer holds the
   line break, and a number broken over two lines is one number); form feeds,

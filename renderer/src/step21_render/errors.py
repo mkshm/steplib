@@ -26,3 +26,20 @@ class UnsupportedEntityError(RenderError):
 
 class GLUnavailableError(RenderError):
     """No usable OpenGL 3.3 context could be created."""
+
+
+#: What malformed values in a file raise while they are read or computed
+#: with: a `StepError`, or Python's and numpy's own errors for numbers out of
+#: range (overflow, NaN), lists of the wrong length or kind, and references to
+#: the wrong entities. Caught around one face, item, placement or annotation,
+#: so one bad entity costs only itself (counted in `SceneStats`), never the
+#: file. Never a bare `Exception`: `MemoryError`, `RecursionError` and bugs
+#: such as an `AttributeError` still surface.
+BAD_DATA: tuple[type[Exception], ...] = (
+    StepError,
+    ArithmeticError,
+    ValueError,
+    IndexError,
+    KeyError,
+    TypeError,
+)

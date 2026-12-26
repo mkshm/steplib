@@ -20,9 +20,9 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 
-import step21
 from step21 import EntityInstance, EntityRef, StepModel, TypedParameter
 
+from .errors import BAD_DATA
 from .pmi import Annotation, Uuid, _members, is_annotation
 
 #: A UUID's text: 8-4-4-4-12 hexadecimal digits.
@@ -131,7 +131,7 @@ def assign_uuids(model: StepModel, annotations: list[Annotation]) -> int:
         elif not is_annotation(inst):
             try:
                 members = [m.id for m in _members(inst, set())]
-            except step21.StepError:
+            except BAD_DATA:
                 continue
             for occurrence in members:
                 if occurrence in by_id:

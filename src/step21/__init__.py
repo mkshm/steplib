@@ -98,7 +98,7 @@ from .tokenizer import tokenize
 from .validate import Issue, ValidationResult, validate
 from .where import WhereStats, build_inverse_index, check_where_rules
 
-__version__ = "2.12.1"
+__version__ = "2.12.2"
 
 __all__ = [
     "DERIVED",

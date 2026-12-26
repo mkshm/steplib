@@ -36,7 +36,7 @@ from step21 import EntityInstance, EntityRef, Enumeration, StepModel
 
 from .brep import BREP_ROOTS, BrepTessellator, TessellatedFace
 from .cache import BuiltItem, BuiltItems, MeshCache
-from .errors import UnsupportedEntityError
+from .errors import BAD_DATA, RenderError, UnsupportedEntityError
 from .geometry import (
     FloatArray,
     Frame,
@@ -66,6 +66,7 @@ from .solids import (
     model_size,
     operand_ids,
     shade,
+    spread,
 )
 from .stitch import stitch
 from .style import styled_colours
@@ -405,7 +406,7 @@ def hidden_items(model: StepModel) -> set[int]:
     return hidden
 
 
-def _keyword(exc: step21.StepError, inst: EntityInstance) -> str:
+def _keyword(exc: Exception, inst: EntityInstance) -> str:
     """What to count as unsupported when reading `inst` failed."""
     return exc.keyword if isinstance(exc, UnsupportedEntityError) else kind(inst)
 
@@ -461,7 +462,7 @@ class _Placement:
             try:
                 matrix = _operator_matrix(ref(inst, op), self.scale(child, parent))
                 self._links.append((child, parent, matrix))
-            except step21.StepError as exc:
+            except BAD_DATA as exc:
                 unsupported[_keyword(exc, inst)] += 1
                 self._union(child, parent)
         self._up: dict[int, list[tuple[int, FloatArray]]] = {}
@@ -483,7 +484,7 @@ class _Placement:
                 if item.has_type("MAPPED_ITEM"):
                     try:
                         self.mapped.add(self._mapped(item, rep_id)[0])
-                    except step21.StepError as exc:
+                    except BAD_DATA as exc:
                         unsupported[_keyword(exc, item)] += 1
 
     def _items(self, rep_id: int) -> list[EntityInstance]:
@@ -503,7 +504,7 @@ class _Placement:
         """Millimetres per length unit of a representation, if stated."""
         try:
             return _length_unit(self.context(rep_id))
-        except step21.StepError:
+        except BAD_DATA:
             return None
 
     def scale(self, rep_1: int, rep_2: int) -> float:
@@ -599,10 +600,13 @@ class _Placement:
             elif item.has_type("MAPPED_ITEM") and depth < 16:
                 try:
                     target, local = self._mapped(item, rep_id)
-                except step21.StepError:  # counted on construction
+                except BAD_DATA:  # counted on construction
                     continue
                 if target in self.reps and target not in self.excluded:
-                    yield from self._expand(target, matrix @ local, depth + 1)
+                    # An overflow is left out where it is drawn (not finite).
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        placed = matrix @ local
+                    yield from self._expand(target, placed, depth + 1)
 
     def context(self, rep_id: int) -> EntityInstance:
         """The representation's context instance."""
@@ -617,10 +621,9 @@ def _model_diagonal(model: StepModel) -> float:
     for v in model.by_type("VERTEX_POINT"):
         try:
             pts.append(point(ref(v, params(v, "VERTEX_POINT")[1])))
-        except step21.StepError:
+        except BAD_DATA:
             continue
-    spread = float(np.linalg.norm(np.ptp(pts, axis=0))) if len(pts) > 1 else 0.0
-    return max(spread, model_size(model)) or 1.0
+    return max(spread(pts), model_size(model)) or 1.0
 
 
 def _segments(
@@ -839,7 +842,10 @@ def build_scene(
                             edge_ranges,
                             _stitched_check(item, faces),
                         )
-            except step21.StepError as exc:  # a malformed body: skip it, say so
+                if not np.isfinite(built[item.id].mesh.positions).all():
+                    del built[item.id]
+                    raise RenderError(f"#{item.id}: its mesh is not finite")
+            except BAD_DATA as exc:  # a malformed body: skip it, say so
                 tessellated.unsupported[_keyword(exc, item)] += 1
                 made.failed.add(item.id)
                 continue
@@ -857,10 +863,14 @@ def build_scene(
             stats.unsupported[beyond] = 1  # once, however many are left out
             continue
         if not np.allclose(matrix, np.eye(4)):
-            mesh = mesh.transformed(matrix)
-            edges = (edges.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]).reshape(
-                -1, 2, 3
-            )
+            with np.errstate(over="ignore", invalid="ignore"):
+                mesh = mesh.transformed(matrix)
+                edges = (
+                    edges.reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
+                ).reshape(-1, 2, 3)
+            if not (np.isfinite(mesh.positions).all() and np.isfinite(edges).all()):
+                stats.unsupported["placements out of range"] += 1
+                continue
         bodies.append(
             Body(
                 name=item_name(item),
@@ -974,7 +984,7 @@ def _work_units(
             continue
         try:
             units += sum(1 for _ in counter.faces_of(item))
-        except step21.StepError:  # reported when it is tessellated
+        except BAD_DATA:  # reported when it is tessellated
             continue
     return max(units, 1)
 

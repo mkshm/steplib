@@ -42,11 +42,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-import step21
 from step21 import EntityInstance, EntityRef, StepModel, TypedParameter
 
 from .brep import BrepTessellator
-from .errors import UnsupportedEntityError
+from .errors import BAD_DATA, UnsupportedEntityError
 from .geometry import (
     FloatArray,
     Frame,
@@ -224,7 +223,7 @@ class _Linker:
                     ]
         except UnsupportedEntityError as exc:
             self.unsupported[exc.keyword] += 1
-        except step21.StepError:  # malformed (a RenderError too): count, skip it
+        except BAD_DATA:  # malformed (a RenderError too): count, skip it
             self.unsupported[kind(item)] += 1
 
     def topology(self, rep_id: int, item: EntityInstance, found: _Found) -> None:
@@ -344,7 +343,7 @@ def link_annotations(
                     occurrences.update(
                         m.id for m in _members(model[v], set()) if is_annotation(m)
                     )
-                except step21.StepError:
+                except BAD_DATA:
                     unsupported[kind(model[v])] += 1
         occurrences &= by_id.keys()
         if not occurrences:

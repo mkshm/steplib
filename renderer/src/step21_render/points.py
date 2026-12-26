@@ -49,6 +49,7 @@ with the offset from every edge.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import threading
@@ -60,11 +61,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
-from step21 import EntityInstance, StepError
+from step21 import EntityInstance
 
 from .alignment import AlignmentError, Solved
 from .brep import BREP_ROOTS, BrepTessellator
-from .errors import RenderError
+from .errors import BAD_DATA, RenderError
 from .geometry import FloatArray, Frame, IntArray, Tolerance, kind
 from .progress import Progress as Tasks
 from .scene import Scene
@@ -693,7 +694,7 @@ def _local(
                     raise RenderError("face without a surface")
                 surface, same_sense = plane_of(loops), True
             p, n = sample_face(surface, loops, same_sense, spacing, offset)
-        except (StepError, RenderError, ValueError, IndexError) as exc:
+        except BAD_DATA as exc:
             reason = exc.keyword if hasattr(exc, "keyword") else type(exc).__name__
             cloud.failed[str(reason)] += 1
             continue
@@ -764,7 +765,7 @@ def sample_scene(
             continue
         try:
             first[item.id] = sum(1 for _ in counter.faces_of(item))
-        except StepError:  # counted as failed when it is sampled
+        except BAD_DATA:  # counted as failed when it is sampled
             first[item.id] = 0
         checked = classifier is not None and classifier.holds(index)
         total += first[item.id] * (2 if checked else 1)
@@ -1257,14 +1258,25 @@ def write_xyz(path: Path, cloud: PointCloud, alignment: Solved | None = None) ->
 
 
 def free_path(folder: Path, stem: str, suffix: str = "") -> Path:
-    """`<folder>/<stem>-points[-<suffix>].xyz`, numbered if that file exists."""
+    """`<folder>/<stem>-points[-<suffix>].xyz`, numbered if that file exists.
+
+    The file is created (empty, exclusively), so the name stays this caller's
+    until it writes the points: nothing else, another viewer included, can
+    take it meanwhile, and no existing file is ever replaced.
+
+    Raises:
+        OSError: If the folder does not take a new file.
+    """
     base = f"{stem}-points" + (f"-{suffix}" if suffix else "")
     path = folder / f"{base}.xyz"
     n = 2
-    while path.exists():
-        path = folder / f"{base}-{n}.xyz"
-        n += 1
-    return path
+    while True:
+        try:
+            with path.open("x"):
+                return path
+        except FileExistsError:
+            path = folder / f"{base}-{n}.xyz"
+            n += 1
 
 
 def safe_suffix(name: str) -> str:
@@ -1282,6 +1294,8 @@ def safe_suffix(name: str) -> str:
 # A background job
 # --------------------------------------------------------------------------
 type JobStatus = Literal["running", "done", "failed"]
+#: What ends a job as failed: the file not written, or the model's data.
+_JOB_ERRORS: tuple[type[Exception], ...] = (OSError, MemoryError, *BAD_DATA)
 
 
 @dataclass(slots=True)
@@ -1345,8 +1359,11 @@ class PointJob:
                     None if self.alignment is None else self.alignment[1],
                 )
                 self.cloud, self.status = cloud, "done"
-            except (OSError, ValueError, StepError, MemoryError) as exc:
+            except _JOB_ERRORS as exc:
                 self.error, self.status = f"{type(exc).__name__}: {exc}", "failed"
+                with contextlib.suppress(OSError):  # the name `free_path` kept
+                    if self.path.stat().st_size == 0:
+                        self.path.unlink()
             self.seconds = time.perf_counter() - start
             if task is not None:
                 task.finish(self.error)

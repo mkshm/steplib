@@ -15,7 +15,7 @@ from .bspline import (
     curve_points,
     curve_tangents,
     default_knots,
-    expand_knots,
+    file_knots,
     homogeneous,
 )
 from .errors import RenderError, UnsupportedEntityError
@@ -325,7 +325,8 @@ def _bspline_curve(inst: EntityInstance, keyword: str) -> BSplineCurve:
     if keyword in IMPLICIT_KNOTS:
         knots = default_knots(IMPLICIT_KNOTS[keyword], degree, len(ctrl_pts))
     else:
-        knots = expand_knots([int(m) for m in own[0]], [number(x) for x in own[1]])
+        mults, values = [int(m) for m in own[0]], [number(x) for x in own[1]]
+        knots = file_knots(degree, len(ctrl_pts), mults, values)
     return BSplineCurve(Basis(degree, knots), homogeneous(ctrl_pts, weights))
 
 
